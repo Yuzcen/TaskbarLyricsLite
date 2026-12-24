@@ -19,10 +19,12 @@ public sealed class TrayApp : ApplicationContext
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
     private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 3000 };
-    private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 2500 };
+    private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 60 };
 
     private NotifyIcon _trayIcon = null!;
     private ContextMenuStrip _menu = null!;
+    private IntPtr _foregroundHook;
+    private Native.WinEventDelegate? _foregroundHookProc;
     private readonly ToolStripMenuItem _miShow = new("显示歌词");
     private readonly ToolStripMenuItem _miAutoStart = new("开机自启");
     private readonly ToolStripMenuItem _miNowPlaying = new("未在播放") { Enabled = false };
@@ -30,6 +32,7 @@ public sealed class TrayApp : ApplicationContext
 
     private TaskbarLayoutInfo _layout = new();
     private bool _layoutLogged;
+    private int _layoutMisses;
     private PlaybackSnapshot _snapshot = new();
     private long _emptySinceTick;
     private string _trackKey = "";
@@ -77,6 +80,13 @@ public sealed class TrayApp : ApplicationContext
         _pollTimer.Start();
         _layoutTimer.Start();
         _zTimer.Start();
+
+        // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
+        _foregroundHookProc = (_, _, _, _, _, _, _) => _overlay.EnsureAboveTaskbar();
+        _foregroundHook = Native.SetWinEventHook(
+            Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
+            IntPtr.Zero, _foregroundHookProc, 0, 0,
+            Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
     }
 
     // ---------------------------------------------------------------- 托盘
@@ -200,6 +210,11 @@ public sealed class TrayApp : ApplicationContext
         _pollTimer.Stop();
         _layoutTimer.Stop();
         _zTimer.Stop();
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            Native.UnhookWinEvent(_foregroundHook);
+            _foregroundHook = IntPtr.Zero;
+        }
         _loadCts?.Cancel();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
@@ -320,17 +335,10 @@ public sealed class TrayApp : ApplicationContext
 
     private void OnTopmostTick()
     {
-        if (_demoMode || !_overlay.IsVisible) return;
-        // 任务栏/开始菜单在前台时不要抢置顶，避免盖住开始菜单
-        var fg = Native.GetForegroundWindow();
-        var cls = fg == IntPtr.Zero ? "" : Native.ClassNameOf(fg);
-        if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow"
-            or "XamlExplorerHostIslandWindow" or "MultitaskingViewFrame" or "Progman" or "WorkerW")
-        {
-            return;
-        }
-
-        _overlay.ReassertTopmost();
+        if (!_overlay.IsVisible) return;
+        // 点击任务栏会让任务栏临时压到置顶窗口上方，需要立刻把歌词重新提上来。
+        // 只在 z 序真的被任务栏压住时才调整，避免干扰开始菜单、托盘弹窗等系统界面。
+        _overlay.EnsureAboveTaskbar();
     }
 
     // ---------------------------------------------------------------- 布局
@@ -341,6 +349,9 @@ public sealed class TrayApp : ApplicationContext
         try
         {
             layout = TaskbarLayout.Detect();
+            // 任务栏在切换窗口/动画时 UIA 偶尔会返回空结果，先重试一次再下结论，避免歌词闪没
+            if (layout.GapRect == null && layout.TaskbarRect.Width > 0)
+                layout = TaskbarLayout.Detect();
         }
         catch (Exception ex)
         {
@@ -348,11 +359,23 @@ public sealed class TrayApp : ApplicationContext
             return;
         }
 
-        if (!_layoutLogged)
+        if (!_layoutLogged && layout.TaskbarRect.Width > 0)
         {
             _layoutLogged = true;
             Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={(layout.GapRect?.ToString() ?? "无")} " +
                      $"缩放={layout.Scale:F2} 来源={layout.Source}");
+        }
+
+        if (layout.GapRect == null && layout.TaskbarRect.Width > 0)
+        {
+            // 任务栏仍在但连续测不到空档：可能是瞬时失败，保持现有布局，连续多次才隐藏
+            _layoutMisses++;
+            if (_layoutMisses < 3) return;
+            Log.Info($"[布局] 连续 {_layoutMisses} 次未探测到空档，隐藏歌词");
+        }
+        else
+        {
+            _layoutMisses = 0;
         }
 
         var changed = layout.GapRect != _layout.GapRect ||

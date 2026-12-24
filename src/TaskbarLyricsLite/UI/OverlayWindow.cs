@@ -44,6 +44,7 @@ public sealed class OverlayWindow : IDisposable
     private long _contentSetTick;
     private int _direction = 1;
     private bool _updateErrorLogged;
+    private IntPtr _cachedTaskbar;
 
     public OverlayWindow(AppSettings settings)
     {
@@ -212,7 +213,30 @@ public sealed class OverlayWindow : IDisposable
         if (_disposed || !_visible || _hwnd == IntPtr.Zero) return;
         Native.SetWindowPos(
             _hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
-            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW);
+            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+    }
+
+    /// <summary>
+    /// 点击任务栏时 Shell_TrayWnd 会临时升到置顶窗口之上把歌词盖住；这里检查 z 序，
+    /// 只有任务栏确实压在覆盖层上方时才把它重新提上来（不抢焦点、不影响开始菜单/托盘弹窗）。
+    /// </summary>
+    public void EnsureAboveTaskbar()
+    {
+        if (_disposed || !_visible || _hwnd == IntPtr.Zero) return;
+        var taskbar = _cachedTaskbar;
+        if (taskbar == IntPtr.Zero || !Native.IsWindow(taskbar))
+        {
+            taskbar = Native.FindWindow("Shell_TrayWnd", null);
+            _cachedTaskbar = taskbar;
+            if (taskbar == IntPtr.Zero) return;
+        }
+
+        for (var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
+        {
+            if (h != taskbar) continue;
+            ReassertTopmost();
+            return;
+        }
     }
 
     private void ApplyVisibility()
