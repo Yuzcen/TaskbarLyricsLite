@@ -1,0 +1,659 @@
+using System.Diagnostics;
+using System.Drawing;
+using TaskbarLyricsLite.Lyrics;
+using TaskbarLyricsLite.Smtc;
+using TaskbarLyricsLite.UI;
+
+namespace TaskbarLyricsLite;
+
+/// <summary>托盘 + 轮询 + 歌词加载 + 覆盖层更新的总调度。</summary>
+public sealed class TrayApp : ApplicationContext
+{
+    private const int AnimHeaderIndex = -2;
+
+    private readonly bool _demoMode;
+    private AppSettings _settings;
+    private readonly OverlayWindow _overlay;
+    private readonly SmtcWatcher _watcher = new();
+    private readonly LyricsService _lyrics = new();
+
+    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
+    private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 3000 };
+    private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 2500 };
+
+    private NotifyIcon _trayIcon = null!;
+    private ContextMenuStrip _menu = null!;
+    private readonly ToolStripMenuItem _miShow = new("显示歌词");
+    private readonly ToolStripMenuItem _miAutoStart = new("开机自启");
+    private readonly ToolStripMenuItem _miNowPlaying = new("未在播放") { Enabled = false };
+    private SettingsForm? _settingsForm;
+
+    private TaskbarLayoutInfo _layout = new();
+    private bool _layoutLogged;
+    private PlaybackSnapshot _snapshot = new();
+    private long _emptySinceTick;
+    private string _trackKey = "";
+    private bool _hasTrack;
+    private TrackQuery? _query;
+    private LyricDocument? _doc;
+    private List<LyricLine> _displayLines = new();
+    private bool _infoMode;
+    private int _currentIndex = AnimHeaderIndex;
+    private string _shownPrimary = "", _shownSecondary = "";
+    private CancellationTokenSource? _loadCts;
+    private long _loadGeneration;
+    private bool _polling;
+    private bool _fullscreenHidden;
+    private string _lastPollError = "";
+    private long _lastPollErrorTick;
+
+    // 演示模式（--demo）
+    private readonly List<LyricLine> _demoLines = new();
+    private int _demoIndex = -1;
+    private long _demoNextTick;
+
+    public TrayApp(bool demoMode)
+    {
+        _demoMode = demoMode;
+        _settings = SettingsStore.Load();
+        if (!File.Exists(AppPaths.SettingsFile)) SettingsStore.Save(_settings);
+
+        _watcher.Settings = _settings;
+        _overlay = new OverlayWindow(_settings);
+        _overlay.ShowSettingsRequested += ShowSettings;
+        _layout = TaskbarLayout.Detect();
+        ApplyLayoutToOverlay();
+
+        if (!_demoMode) AutoStart.Apply(_settings.AutoStart);
+
+        BuildTray();
+        Log.Info($"启动 Taskbar Lyrics Lite | 配置={AppPaths.SettingsFile} | 演示模式={_demoMode}");
+
+        if (_demoMode) SetupDemo();
+
+        _pollTimer.Tick += async (_, _) => await PollTickAsync();
+        _layoutTimer.Tick += (_, _) => RefreshLayout();
+        _zTimer.Tick += (_, _) => OnTopmostTick();
+        _pollTimer.Start();
+        _layoutTimer.Start();
+        _zTimer.Start();
+    }
+
+    // ---------------------------------------------------------------- 托盘
+
+    private static Icon LoadAppIcon()
+    {
+        var stream = typeof(TrayApp).Assembly.GetManifestResourceStream("TaskbarLyricsLite.app.ico");
+        return stream != null ? new Icon(stream) : SystemIcons.Application;
+    }
+
+    private void BuildTray()
+    {
+        _menu = new ContextMenuStrip
+        {
+            ShowImageMargin = true,
+            Font = new Font("Microsoft YaHei UI", 9.5f),
+            Renderer = new DarkMenuRenderer(),
+            ForeColor = Color.FromArgb(240, 240, 245),
+            BackColor = Color.FromArgb(35, 35, 42),
+        };
+
+        _miNowPlaying.ForeColor = Color.FromArgb(150, 150, 168);
+        _miNowPlaying.Font = new Font(_menu.Font, FontStyle.Regular);
+
+        var miSettings = new ToolStripMenuItem("设置...") { Font = new Font(_menu.Font, FontStyle.Bold) };
+        miSettings.Click += (_, _) => ShowSettings();
+
+        var miLogs = new ToolStripMenuItem("打开日志文件夹");
+        miLogs.Click += (_, _) => OpenLogs();
+
+        var miExit = new ToolStripMenuItem("退出");
+        miExit.Click += (_, _) => ExitApplication();
+
+        _miShow.Click += (_, _) =>
+        {
+            var s = _settings.Clone();
+            s.ShowLyrics = !s.ShowLyrics;
+            OnSettingsChanged(s);
+            _settingsForm?.UpdateSettings(_settings);
+        };
+
+        _miAutoStart.Click += (_, _) =>
+        {
+            var s = _settings.Clone();
+            s.AutoStart = !s.AutoStart;
+            OnSettingsChanged(s);
+            _settingsForm?.UpdateSettings(_settings);
+        };
+
+        _menu.Items.Add(_miNowPlaying);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(_miShow);
+        _menu.Items.Add(_miAutoStart);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(miSettings);
+        _menu.Items.Add(miLogs);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(miExit);
+
+        _trayIcon = new NotifyIcon
+        {
+            Icon = LoadAppIcon(),
+            Text = "任务栏歌词 Lite",
+            Visible = true,
+            ContextMenuStrip = _menu,
+        };
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) ShowSettings();
+        };
+
+        UpdateMenuChecks();
+    }
+
+    private void UpdateMenuChecks()
+    {
+        _miShow.Checked = _settings.ShowLyrics;
+        _miAutoStart.Checked = _settings.AutoStart;
+        _miNowPlaying.Text = _hasTrack && _query != null
+            ? "正在播放：" + Truncate($"{_query.Title} - {_query.Artist}", 34)
+            : "未在播放";
+    }
+
+    private static string Truncate(string text, int max)
+        => text.Length <= max ? text : text[..(max - 1)] + "…";
+
+    private void ShowSettings()
+    {
+        Log.Info("[界面] 打开设置窗口");
+        if (_settingsForm == null)
+        {
+            _settingsForm = new SettingsForm(_settings);
+            _settingsForm.SettingsChanged += OnSettingsChanged;
+        }
+        else
+        {
+            _settingsForm.UpdateSettings(_settings);
+        }
+
+        if (!_settingsForm.Visible) _settingsForm.Show();
+        _settingsForm.Activate();
+        _settingsForm.BringToFront();
+        Native.SetForegroundWindow(_settingsForm.Handle);
+    }
+
+    private static void OpenLogs()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.LogsDir);
+            Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.LogsDir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("打开日志目录失败: " + ex.Message);
+        }
+    }
+
+    private void ExitApplication()
+    {
+        _pollTimer.Stop();
+        _layoutTimer.Stop();
+        _zTimer.Stop();
+        _loadCts?.Cancel();
+        _trayIcon.Visible = false;
+        _trayIcon.Dispose();
+        _menu.Dispose();
+        _overlay.Dispose();
+        _settingsForm?.Dispose();
+        Log.Info("退出");
+        ExitThread();
+    }
+
+    // ---------------------------------------------------------------- 设置
+
+    private void OnSettingsChanged(AppSettings next)
+    {
+        var previous = _settings;
+        next.Normalize();
+        _settings = next;
+        SettingsStore.Save(_settings);
+        _watcher.Settings = _settings;
+        _overlay.ApplySettings(_settings);
+
+        if (!_demoMode && previous.AutoStart != _settings.AutoStart)
+            AutoStart.Apply(_settings.AutoStart);
+
+        UpdateMenuChecks();
+
+        if (_hasTrack && _query != null)
+        {
+            if (_doc != null)
+            {
+                _displayLines = BuildDisplayLines(_query, _settings, _doc, out _infoMode);
+            }
+
+            _currentIndex = AnimHeaderIndex;
+            _shownPrimary = _shownSecondary = "";
+            UpdateContentForPosition(_snapshot.PositionMs, animate: false);
+        }
+
+        ApplyOverlayState();
+    }
+
+    // ---------------------------------------------------------------- 定时轮询
+
+    private async Task PollTickAsync()
+    {
+        if (_polling) return;
+        _polling = true;
+        try
+        {
+            var now = Environment.TickCount64;
+
+            if (_demoMode)
+            {
+                _fullscreenHidden = false;
+                AdvanceDemo(now);
+                ApplyOverlayState();
+                return;
+            }
+
+            _fullscreenHidden = _settings.HideWhenFullscreen &&
+                                TaskbarLayout.IsForegroundFullscreen(_layout.TaskbarHwnd);
+
+            PlaybackSnapshot snap;
+            try
+            {
+                snap = await _watcher.PollAsync();
+            }
+            catch (Exception ex)
+            {
+                LogPollError("SMTC 轮询异常: " + ex.Message);
+                snap = new PlaybackSnapshot();
+            }
+
+            if (!snap.HasSession)
+            {
+                if (_emptySinceTick == 0) _emptySinceTick = now;
+                if (now - _emptySinceTick >= 1200) ClearTrack();
+                ApplyOverlayState();
+                return;
+            }
+
+            _emptySinceTick = 0;
+            _snapshot = snap;
+
+            var key = snap.TrackKey;
+            if (!_hasTrack || key != _trackKey)
+            {
+                StartTrack(snap);
+            }
+
+            if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: true);
+            ApplyOverlayState();
+        }
+        catch (Exception ex)
+        {
+            LogPollError("轮询异常: " + ex.Message);
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    private void LogPollError(string message)
+    {
+        var now = Environment.TickCount64;
+        if (message == _lastPollError && now - _lastPollErrorTick < 60_000) return;
+        _lastPollError = message;
+        _lastPollErrorTick = now;
+        Log.Warn(message);
+    }
+
+    private void ApplyOverlayState()
+    {
+        var show = _settings.ShowLyrics && _hasTrack && !_fullscreenHidden;
+        _overlay.SetSuppressed(!show);
+    }
+
+    private void OnTopmostTick()
+    {
+        if (_demoMode || !_overlay.IsVisible) return;
+        // 任务栏/开始菜单在前台时不要抢置顶，避免盖住开始菜单
+        var fg = Native.GetForegroundWindow();
+        var cls = fg == IntPtr.Zero ? "" : Native.ClassNameOf(fg);
+        if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow"
+            or "XamlExplorerHostIslandWindow" or "MultitaskingViewFrame" or "Progman" or "WorkerW")
+        {
+            return;
+        }
+
+        _overlay.ReassertTopmost();
+    }
+
+    // ---------------------------------------------------------------- 布局
+
+    private void RefreshLayout()
+    {
+        TaskbarLayoutInfo layout;
+        try
+        {
+            layout = TaskbarLayout.Detect();
+        }
+        catch (Exception ex)
+        {
+            LogPollError("任务栏布局探测失败: " + ex.Message);
+            return;
+        }
+
+        if (!_layoutLogged)
+        {
+            _layoutLogged = true;
+            Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={(layout.GapRect?.ToString() ?? "无")} " +
+                     $"缩放={layout.Scale:F2} 来源={layout.Source}");
+        }
+
+        var changed = layout.GapRect != _layout.GapRect ||
+                      layout.TaskbarRect != _layout.TaskbarRect ||
+                      Math.Abs(layout.Scale - _layout.Scale) > 0.001;
+        _layout = layout;
+        if (!changed) return;
+
+        if (layout.GapRect is Rectangle gap)
+            Log.Info($"[布局] 歌词区域更新为 {gap}（缩放 {layout.Scale:F2}，{layout.Source}）");
+
+        ApplyLayoutToOverlay();
+    }
+
+    private void ApplyLayoutToOverlay()
+    {
+        if (_layout.GapRect is Rectangle gap && gap.Width > 0)
+            _overlay.SetBounds(gap, (float)_layout.Scale);
+        else
+            _overlay.SetBounds(Rectangle.Empty, (float)_layout.Scale);
+    }
+
+    // ---------------------------------------------------------------- 曲目与歌词
+
+    private void StartTrack(PlaybackSnapshot snap)
+    {
+        _trackKey = snap.TrackKey;
+        _hasTrack = true;
+        _doc = null;
+        _displayLines = new List<LyricLine>();
+        _infoMode = false;
+        _currentIndex = AnimHeaderIndex;
+        _shownPrimary = _shownSecondary = "";
+
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = new CancellationTokenSource();
+        var cts = _loadCts;
+        var generation = ++_loadGeneration;
+
+        _query = new TrackQuery
+        {
+            Title = snap.Title,
+            Artist = snap.Artist,
+            Album = snap.Album,
+            DurationMs = snap.DurationMs,
+            SongIdHint = snap.SongIdHint,
+        };
+
+        Log.Info($"[曲目] {snap.Title} - {snap.Artist} | 应用={snap.SourceApp} " +
+                 $"时长={(snap.DurationMs > 0 ? (snap.DurationMs / 1000.0).ToString("F0") + "s" : "未知")} " +
+                 $"进度来源={(snap.TimelineReliable ? "SMTC 时间轴" : "估算")}");
+        UpdateMenuChecks();
+
+        // 立即显示开场卡片（歌名/歌手），网络查询在后台进行
+        var header = BuildHeader(snap.Title, snap.Artist);
+        SetShown(header.Primary, header.Secondary, animate: true);
+
+        var cached = _lyrics.GetCached(_query);
+        if (cached != null)
+        {
+            ApplyDocument(cached);
+            UpdateContentForPosition(snap.PositionMs, animate: true);
+            return;
+        }
+
+        _ = LoadLyricsAsync(_query, generation, cts.Token);
+    }
+
+    private async Task LoadLyricsAsync(TrackQuery query, long generation, CancellationToken ct)
+    {
+        try
+        {
+            var doc = await _lyrics.ResolveAsync(query, ct);
+            if (ct.IsCancellationRequested || generation != _loadGeneration || !_hasTrack) return;
+            ApplyDocument(doc);
+            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+            ApplyOverlayState();
+        }
+        catch (OperationCanceledException)
+        {
+            // 切歌或退出，忽略
+        }
+        catch (Exception ex)
+        {
+            Log.Error("歌词加载失败", ex);
+            if (generation != _loadGeneration || !_hasTrack) return;
+            ApplyDocument(new LyricDocument());
+            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+        }
+    }
+
+    private static List<LyricLine> BuildDisplayLines(TrackQuery query, AppSettings settings, LyricDocument doc, out bool infoMode)
+    {
+        infoMode = doc.PureMusic || doc.Lines.Count == 0;
+        var lines = new List<LyricLine>();
+        if (infoMode) return lines;
+
+        if (settings.ShowTitleCard)
+        {
+            lines.Add(new LyricLine { Time = -1, Text = query.Title, Translation = query.Artist });
+        }
+
+        lines.AddRange(doc.Lines);
+        return lines;
+    }
+
+    private void ApplyDocument(LyricDocument doc)
+    {
+        _doc = doc;
+        if (_query == null) return;
+        _displayLines = BuildDisplayLines(_query, _settings, doc, out _infoMode);
+        _currentIndex = AnimHeaderIndex;
+    }
+
+    private void ClearTrack()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = null;
+        _loadGeneration++;
+        _hasTrack = false;
+        _trackKey = "";
+        _query = null;
+        _doc = null;
+        _displayLines = new List<LyricLine>();
+        _infoMode = false;
+        _currentIndex = AnimHeaderIndex;
+        _shownPrimary = _shownSecondary = "";
+        _snapshot = new PlaybackSnapshot();
+        _overlay.Clear();
+        UpdateMenuChecks();
+    }
+
+    private (string Primary, string Secondary) BuildHeader(string title, string artist)
+    {
+        var secondary = _settings.Secondary switch
+        {
+            SecondaryMode.None => "",
+            SecondaryMode.NextOnly => "",
+            _ => artist,
+        };
+        return (title, secondary);
+    }
+
+    private (string Primary, string Secondary) ResolveLine(int index)
+    {
+        var line = _displayLines[index];
+        var primary = line.Text;
+        var secondary = _settings.Secondary switch
+        {
+            SecondaryMode.None => "",
+            SecondaryMode.TranslationOnly => line.Translation ?? "",
+            SecondaryMode.NextOnly => index + 1 < _displayLines.Count ? _displayLines[index + 1].Text : "",
+            _ => !string.IsNullOrWhiteSpace(line.Translation)
+                ? line.Translation
+                : index + 1 < _displayLines.Count ? _displayLines[index + 1].Text : "",
+        };
+        return (primary, secondary);
+    }
+
+    private (string Primary, string Secondary) GetInfoContent()
+    {
+        var title = _query?.Title ?? _snapshot.Title;
+        var status = _doc?.PureMusic == true ? "纯音乐，请欣赏" : "暂无歌词";
+        return (title, status);
+    }
+
+    private void UpdateContentForPosition(long positionMs, bool animate)
+    {
+        if (!_hasTrack || _query == null) return;
+
+        if (_doc == null)
+        {
+            // 正在加载歌词：保持开场卡片（歌名 + 歌手）
+            var header = BuildHeader(_query.Title, _query.Artist);
+            SetShown(header.Primary, header.Secondary, animate);
+            return;
+        }
+
+        if (_displayLines.Count == 0)
+        {
+            // 纯音乐 / 暂无歌词：单行信息卡
+            var info = GetInfoContent();
+            SetShown(info.Primary, info.Secondary, animate);
+            return;
+        }
+
+        var seconds = (positionMs + _settings.LyricOffsetMs) / 1000.0;
+        var index = FindIndex(_displayLines, seconds);
+        if (index == _currentIndex) return;
+        _currentIndex = index;
+        var content = ResolveLine(index);
+        SetShown(content.Primary, content.Secondary, animate);
+    }
+
+    private static int FindIndex(List<LyricLine> lines, double seconds)
+    {
+        // lines 按时间升序；返回最后一个 Time <= seconds 的下标，均不满足时返回 0
+        int low = 0, high = lines.Count;
+        while (low < high)
+        {
+            var mid = (low + high) >> 1;
+            if (lines[mid].Time <= seconds) low = mid + 1;
+            else high = mid;
+        }
+
+        return Math.Max(0, low - 1);
+    }
+
+    private void SetShown(string primary, string secondary, bool animate)
+    {
+        primary ??= "";
+        secondary ??= "";
+        if (_shownPrimary == primary && _shownSecondary == secondary) return;
+        _shownPrimary = primary;
+        _shownSecondary = secondary;
+        _overlay.SetContent(primary, secondary, animate);
+    }
+
+    // ---------------------------------------------------------------- 演示模式
+
+    private void SetupDemo()
+    {
+        _query = new TrackQuery { Title = "晴天", Artist = "周杰伦", DurationMs = 269000 };
+        _doc = new LyricDocument { Source = "演示" };
+        _hasTrack = true;
+        _infoMode = false;
+        _displayLines = new List<LyricLine>
+        {
+            new() { Time = -1, Text = "晴天", Translation = "周杰伦" },
+            new() { Time = 0, Text = "故事的小黄花", Translation = "The little yellow flower of the story" },
+            new() { Time = 3, Text = "从出生那年就飘着", Translation = "Has been drifting since the year I was born" },
+            new() { Time = 6, Text = "童年的荡秋千", Translation = "The swing of my childhood" },
+            new() { Time = 9, Text = "随记忆一直晃到现在", Translation = "Keeps swaying in my memory till now" },
+            new() { Time = 12, Text = "Re So So Si Do Si La So La Si Si Si Si La Si La So", Translation = "这是一句很长很长的歌词，用来测试超出宽度时的自动滚动效果" },
+        };
+        _currentIndex = AnimHeaderIndex;
+        _demoIndex = -1;
+        _demoNextTick = Environment.TickCount64;
+        _settings.ShowLyrics = true;
+    }
+
+    private void AdvanceDemo(long now)
+    {
+        if (now < _demoNextTick) return;
+        _demoIndex = (_demoIndex + 1) % _displayLines.Count;
+        _currentIndex = _demoIndex;
+        var content = ResolveLine(_demoIndex);
+        SetShown(content.Primary, content.Secondary, animate: true);
+        _demoNextTick = now + (content.Primary.Length > 30 ? 9000 : 3000);
+    }
+
+    // ---------------------------------------------------------------- 菜单样式
+
+    private sealed class DarkColorTable : ProfessionalColorTable
+    {
+        private static readonly Color Bg = Color.FromArgb(35, 35, 42);
+        private static readonly Color Hover = Color.FromArgb(56, 66, 96);
+
+        public override Color ToolStripDropDownBackground => Bg;
+        public override Color MenuBorder => Color.FromArgb(72, 72, 88);
+        public override Color MenuItemBorder => Color.FromArgb(90, 120, 190);
+        public override Color MenuItemSelected => Hover;
+        public override Color MenuItemSelectedGradientBegin => Hover;
+        public override Color MenuItemSelectedGradientEnd => Hover;
+        public override Color MenuItemPressedGradientBegin => Bg;
+        public override Color MenuItemPressedGradientEnd => Bg;
+        public override Color ImageMarginGradientBegin => Bg;
+        public override Color ImageMarginGradientMiddle => Bg;
+        public override Color ImageMarginGradientEnd => Bg;
+        public override Color SeparatorDark => Color.FromArgb(64, 64, 78);
+        public override Color SeparatorLight => Color.FromArgb(64, 64, 78);
+    }
+
+    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkColorTable())
+        {
+            RoundedEdges = false;
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            using var font = new Font("Segoe UI Symbol", 9.5f, FontStyle.Bold);
+            TextRenderer.DrawText(
+                e.Graphics, "✓", font, e.ImageRectangle, Color.FromArgb(122, 167, 255),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled)
+            {
+                base.OnRenderMenuItemBackground(e);
+                return;
+            }
+
+            var rect = new Rectangle(2, 0, e.Item.Width - 4, e.Item.Height);
+            using var brush = new SolidBrush(Color.FromArgb(56, 66, 96));
+            e.Graphics.FillRectangle(brush, rect);
+        }
+    }
+}

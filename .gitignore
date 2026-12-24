@@ -1,0 +1,14 @@
+# 构建产物
+bin/
+obj/
+dist/
+*.user
+*.suo
+.vs/
+
+# 研究 / 探测用临时文件（不参与仓库）
+_research/
+
+# 工具输出
+tools/**/bin/
+tools/**/obj/

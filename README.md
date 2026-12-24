@@ -1,0 +1,129 @@
+# 任务栏歌词 Lite（Taskbar Lyrics Lite）
+
+一个简单、轻量的 Windows 任务栏文字歌词工具，衍生自 [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)。
+
+原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 9 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
+
+![任务栏效果](docs/taskbar.png)
+
+![设置窗口](docs/settings.png)
+
+## 功能
+
+- 任务栏空档处显示两行歌词：主歌词 + 次行（译文优先，否则显示下一句）
+- 歌名开场卡：第一句歌词出现前先显示歌名与歌手
+- 切行淡入 + 横向滑动的轻量动画，可关闭
+- 超长歌词自动往返滚动，不会溢出遮住任务栏图标
+- 字体、字号、加粗、颜色、次行透明度、对齐方式、歌词偏移（毫秒）均可调整
+- 支持其他播放器（QQ 音乐、Spotify、浏览器等所有接入系统 SMTC 的应用），默认只识别网易云音乐
+- 全屏应用 / 游戏时自动隐藏
+- 托盘图标：左键打开设置，右键菜单可切换显示歌词、开机自启、查看当前播放
+- 再次双击程序会直接唤起已有实例的设置窗口（单实例运行）
+- 深色设置窗口，改动即时生效并实时预览
+- 播放器不上报进度时自动按播放状态估算进度（详见下文「关于同步」）
+
+## 使用
+
+1. 直接运行 `dist/TaskbarLyricsLite.exe`。这是自包含的单文件版本，不需要安装 .NET 运行时。
+2. 启动后程序只在系统托盘常驻，歌词会显示在任务栏的空档区域（开始按钮与托盘图标之间）。
+3. 托盘图标左键 = 设置窗口；右键 = 菜单（正在播放 / 显示歌词 / 开机自启 / 设置… / 打开日志文件夹 / 退出）。
+4. 想关闭歌词：托盘右键取消「显示歌词」，或在设置里关闭。
+
+命令行参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| 无 | 正常启动（单实例） |
+| `--demo` | 演示模式：不读取 SMTC，循环播放内置示例歌词，用于查看显示效果和滚动动画 |
+
+## 关于同步
+
+当前版本的网易云音乐虽然会通过 SMTC 上报歌名、歌手、播放/暂停状态，但没有上报可用的时间轴（进度恒为 0）。因此本程序的处理方式是：
+
+- 如果播放器上报的时间轴可靠（时长有效、位置在合理范围内且持续变化），直接使用真实进度 + 插值。
+- 如果播放器完全没有提供进度，或者时间轴超过 2.5 秒没有变化（卡死），则按播放状态逐拍累加估算进度；暂停时停住，切歌时归零。
+- 估算模式下歌词与真实播放位置会有少量偏差，换歌或拖动进度条后也可能出现偏移，属于播放器不提供进度的固有限制。若以后网易云在 SMTC 中补齐了时间轴，会自动切换回精确同步。
+
+## 歌词来源与匹配
+
+- 按 **网易云音乐 → QQ 音乐 → LRCLIB** 的顺序检索歌词，网易云与 QQ 并发搜索、优先采用网易云结果，匹配不合格时由后一个来源补位。
+- 支持标准 LRC 与网易云新版逐行 JSON 歌词、译文合并、署名行（作词/作曲/混音等）过滤、多余标题行清理。
+- 候选结果按「标题 + 歌手 + 时长」打分，并惩罚伴奏/翻唱/Live/Remix 等版本；歌手不匹配会大幅降分，尽量避免把歌词配到同名翻唱上。
+- 结果缓存在本地（最多 500 条，90 天过期），同一首歌再次播放时无需联网。
+
+## 数据与隐私
+
+- 设置：`%APPDATA%\TaskbarLyricsLite\settings.json`
+- 歌词缓存：`%LOCALAPPDATA%\TaskbarLyricsLite\cache\lyrics-cache.json`
+- 日志：`%LOCALAPPDATA%\TaskbarLyricsLite\logs\app.log`（超过 2 MB 自动轮转）
+- 开机自启：当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `TaskbarLyricsLite`
+
+本程序不登录任何账号，不收集、不上传收听记录。联网只发生在：向上述公开歌词接口发送当前歌曲的标题、歌手、时长等信息来检索歌词。歌词来源为非官方接口，若接口变更可能导致暂时搜不到歌词，可在日志中查看具体原因。
+
+## 已知限制
+
+- 只针对主显示器的任务栏；多显示器中副屏任务栏不显示。
+- 专门适配 Windows 11 任务栏（通过 UI Automation 读取开始按钮、应用按钮和托盘图标的位置求空档）；Windows 10 下会退化为用托盘窗口矩形估算，效果可能不如 Win11。
+- 纯音乐或找不到歌词时会显示「歌名 / 纯音乐，请欣赏」或「歌名 / 暂无歌词」的信息卡。
+- 歌词只绘制在任务栏空档处，不会覆盖任务栏按钮，也不会拦截鼠标点击。
+
+## 从源码构建
+
+环境：Windows 10 19041 及以上 / Windows 11，.NET 9 SDK，x64。
+
+```powershell
+# 调试构建并运行
+dotnet build src/TaskbarLyricsLite -c Debug
+src/TaskbarLyricsLite/bin/Debug/net9.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.exe
+
+# 发布自包含单文件
+dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
+```
+
+### 目录结构
+
+```
+src/TaskbarLyricsLite/
+├─ Program.cs                 入口、单实例、再次启动唤起设置
+├─ TrayApp.cs                 托盘、定时轮询、曲目切换、歌词加载与显示调度
+├─ AppSettings.cs             设置模型、默认值、JSON 读写
+├─ Smtc/SmtcWatcher.cs        SMTC 会话选择、媒体信息、时间轴可靠性与进度估算
+├─ Lyrics/
+│  ├─ LrcParser.cs            LRC / 网易云 JSON 歌词解析、译文合并、署名过滤
+│  ├─ LyricMatcher.cs         候选匹配打分
+│  ├─ LyricsSources.cs        网易云、QQ 音乐、LRCLIB 三个歌词源
+│  └─ LyricsService.cs        多源编排与本地缓存
+├─ UI/
+│  ├─ TaskbarLayout.cs        UIAutomation 探测任务栏空档区域
+│  ├─ OverlayWindow.cs        分层透明覆盖窗口（UpdateLayeredWindow）
+│  ├─ OverlayRenderer.cs      双行绘制、对齐、滚动、动画
+│  ├─ SettingsForm.cs         深色设置窗口与预览
+│  └─ DarkControls.cs         开关、下拉框、颜色按钮
+├─ Native/                    Win32 / GDI P/Invoke
+└─ Util/                      颜色工具、日志、开机自启
+
+tools/
+├─ LyricsProbe/               命令行歌词检索测试（真实联网）
+├─ shot/                      高 DPI 屏幕区域截图
+└─ make-icon.py               生成应用图标
+```
+
+调试辅助：设置环境变量 `TLL_DUMP=<png 路径>` 可以把覆盖层每一帧的位图导出，便于排查渲染问题。
+
+## 实现说明
+
+- **播放信息**：`Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`。多个会话同时存在时，按「正在播放 + 网易云 + 当前会话」打分选一个。
+- **歌词覆盖层**：一个 `WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST` 的置顶无边框窗口，GDI+ 绘制到 32bpp 预乘位图后拷入 DIB Section，再用 `UpdateLayeredWindow` 整窗推送，逐像素透明、不抢焦点、不接收鼠标。只有动画或长句滚动时计时器才运行，静止时不刷新。
+- **任务栏空档**：通过 UI Automation 枚举 `Windows.UI.Input.InputSite.WindowClass` 下的按钮（开始、任务视图、应用按钮、托盘图标等），对这些占用区间求补集，取最宽的空闲段；不区分左对齐或居中任务栏。
+- **DPI**：Per-Monitor V2，按任务栏窗口 DPI 缩放字号与覆盖层坐标。
+
+## 致谢
+
+- [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)（MIT，© 2025 沫烬染）：本项目是它的衍生项目，借鉴了「在任务栏空档渲染双行文字歌词」的产品形态与用 UI Automation 定位任务栏区域的思路。项目内的窗口、渲染、歌词、设置等代码均为重新编写的 C# 实现，未复用原项目源码。
+- 歌词接口来自网易云音乐、QQ 音乐与 [LRCLIB](https://lrclib.net)，版权归各平台与权利人所有。
+
+## 许可
+
+[MIT](LICENSE)
