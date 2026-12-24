@@ -19,7 +19,7 @@ public sealed class TrayApp : ApplicationContext
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
     private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 3000 };
-    private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 60 };
+    private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 200 };
 
     private NotifyIcon _trayIcon = null!;
     private ContextMenuStrip _menu = null!;
@@ -335,9 +335,7 @@ public sealed class TrayApp : ApplicationContext
 
     private void OnTopmostTick()
     {
-        if (!_overlay.IsVisible) return;
-        // 点击任务栏会让任务栏临时压到置顶窗口上方，需要立刻把歌词重新提上来。
-        // 只在 z 序真的被任务栏压住时才调整，避免干扰开始菜单、托盘弹窗等系统界面。
+        // 覆盖层平时是从属窗口，系统会自动保持它在任务栏之上；这里负责重建/重新挂靠与兜底检查。
         _overlay.EnsureAboveTaskbar();
     }
 

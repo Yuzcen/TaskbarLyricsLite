@@ -5,6 +5,7 @@ namespace TaskbarLyricsLite;
 internal static class WindowNative
 {
     public const int GWLP_USERDATA = -21;
+    public const int GWLP_HWNDPARENT = -8;
     public const uint WM_DESTROY = 0x0002;
     public const uint WM_NCCREATE = 0x0081;
     public const uint WM_ERASEBKGND = 0x0014;

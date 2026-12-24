@@ -63,6 +63,10 @@ public sealed class OverlayWindow : IDisposable
             case Native.WM_MOUSEACTIVATE: return new IntPtr(Native.MA_NOACTIVATE);
             case Native.WM_NCHITTEST: return new IntPtr(Native.HTTRANSPARENT);
             case 0x0014: return new IntPtr(1); // WM_ERASEBKGND
+            case WindowNative.WM_DESTROY:
+                // 宿主任务栏被销毁（例如 explorer 重启）时系统会连带销毁从属窗口，这里复位以便稍后重建
+                s_current?.OnWindowDestroyed();
+                return IntPtr.Zero;
             case Native.WM_APP_SHOW_SETTINGS:
                 s_current?.ShowSettingsRequested?.Invoke();
                 return IntPtr.Zero;
@@ -108,7 +112,10 @@ public sealed class OverlayWindow : IDisposable
             if (_hwnd == IntPtr.Zero)
                 Log.Error("创建覆盖层窗口失败: Win32 错误 " + Marshal.GetLastWin32Error());
             else
+            {
                 s_current = this;
+                AttachOwner();
+            }
         }
         catch (Exception ex)
         {
@@ -217,19 +224,50 @@ public sealed class OverlayWindow : IDisposable
     }
 
     /// <summary>
-    /// 点击任务栏时 Shell_TrayWnd 会临时升到置顶窗口之上把歌词盖住；这里检查 z 序，
-    /// 只有任务栏确实压在覆盖层上方时才把它重新提上来（不抢焦点、不影响开始菜单/托盘弹窗）。
+    /// 把覆盖层设为 Shell_TrayWnd 的从属窗口（只设 owner，不是 WS_CHILD）：系统保证从属窗口始终在宿主之上，
+    /// 点击任务栏时任务栏就不会临时升到歌词上面，从根源上避免“闪一下才回来”。
     /// </summary>
-    public void EnsureAboveTaskbar()
+    private void AttachOwner()
     {
-        if (_disposed || !_visible || _hwnd == IntPtr.Zero) return;
+        if (_hwnd == IntPtr.Zero) return;
         var taskbar = _cachedTaskbar;
         if (taskbar == IntPtr.Zero || !Native.IsWindow(taskbar))
         {
             taskbar = Native.FindWindow("Shell_TrayWnd", null);
             _cachedTaskbar = taskbar;
-            if (taskbar == IntPtr.Zero) return;
         }
+
+        if (taskbar == IntPtr.Zero) return;
+        if (WindowNative.GetWindowLongPtr(_hwnd, WindowNative.GWLP_HWNDPARENT) == taskbar) return;
+        WindowNative.SetWindowLongPtr(_hwnd, WindowNative.GWLP_HWNDPARENT, taskbar);
+    }
+
+    private void OnWindowDestroyed()
+    {
+        _hwnd = IntPtr.Zero;
+        _visible = false;
+        _cachedTaskbar = IntPtr.Zero;
+        _animating = false;
+    }
+
+    /// <summary>
+    /// 维持覆盖层与任务栏的关系：窗口若因任务栏宿主销毁被连带关闭则重建并重新挂靠；
+    /// 任务栏真的压到覆盖层上方时再补一次置顶（兜底，不抢焦点、不影响开始菜单/托盘弹窗）。
+    /// </summary>
+    public void EnsureAboveTaskbar()
+    {
+        if (_disposed) return;
+        if (_hwnd == IntPtr.Zero)
+        {
+            EnsureWindow();
+            if (_hwnd == IntPtr.Zero) return;
+            ApplyVisibility();
+        }
+
+        AttachOwner();
+        if (!_visible) return;
+        var taskbar = _cachedTaskbar;
+        if (taskbar == IntPtr.Zero) return;
 
         for (var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
         {

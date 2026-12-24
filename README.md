@@ -115,7 +115,7 @@ tools/
 ## 实现说明
 
 - **播放信息**：`Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`。多个会话同时存在时，按「正在播放 + 网易云 + 当前会话」打分选一个。
-- **歌词覆盖层**：一个 `WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST` 的置顶无边框窗口，GDI+ 绘制到 32bpp 预乘位图后拷入 DIB Section，再用 `UpdateLayeredWindow` 整窗推送，逐像素透明、不抢焦点、不接收鼠标。只有动画或长句滚动时绘制计时器才运行，静止时不重绘；另有一个很轻的置顶守护：前台切换时立刻检查、平时每 60ms 检查一次 z 序，只在任务栏被点击后压到歌词上方时才把它重新提回去，避免点任务栏或切换窗口时歌词闪没。
+- **歌词覆盖层**：一个 `WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST` 的置顶无边框窗口，GDI+ 绘制到 32bpp 预乘位图后拷入 DIB Section，再用 `UpdateLayeredWindow` 整窗推送，逐像素透明、不抢焦点、不接收鼠标。只有动画或长句滚动时绘制计时器才运行，静止时不重绘。窗口以 `Shell_TrayWnd` 为宿主（只设 owner，不是 `WS_CHILD`），系统会始终保持从属窗口在任务栏之上，因此点击任务栏或切换窗口时不会再出现任务栏临时压住歌词的闪没；另有每 200ms 的轻量守护做兜底，任务栏被重建（如 explorer 重启）时自动重建并重新挂靠，前台切换时也会立刻检查。
 - **任务栏空档**：通过 UI Automation 枚举 `Windows.UI.Input.InputSite.WindowClass` 下的按钮（开始、任务视图、应用按钮、托盘图标等），对这些占用区间求补集，取最宽的空闲段；不区分左对齐或居中任务栏。
 - **DPI**：Per-Monitor V2，按任务栏窗口 DPI 缩放字号与覆盖层坐标。
 
