@@ -29,7 +29,7 @@ internal sealed class WebSettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         ShowInTaskbar = true;
         BackColor = Color.FromArgb(17, 21, 27);
-        Padding = new Padding(4);
+        Padding = Padding.Empty;
         _startupTimeout.Tick += (_, _) => { _startupTimeout.Stop(); if (!_ready) Fail(new TimeoutException("设置界面未能加载")); };
         ClientSize = new Size(936, 790);
         MinimumSize = new Size(365, 330);
@@ -247,6 +247,10 @@ internal sealed class WebSettingsForm : Form
                     ReleaseCapture();
                     SendMessage(Handle, 0x00A1, (IntPtr)2, IntPtr.Zero);
                     break;
+                case "resize":
+                    if (root.TryGetProperty("edge", out var edge) && edge.TryGetInt32(out var hit))
+                        BeginNativeResize(hit);
+                    break;
                 default:
                     Log.Warn("忽略未知设置界面消息");
                     break;
@@ -257,6 +261,31 @@ internal sealed class WebSettingsForm : Form
             Log.Warn("设置交互失败: " + ex.Message);
             SendState(error: "设置未能应用 " + ex.Message, requestId: requestId);
         }
+    }
+
+    // WebView covers every client pixel. Its invisible edge hit targets hand the
+    // real mouse-down straight to the standard Win32 non-client sizing loop.
+    // Validate edge and physical pointer/button state before starting native input.
+    private void BeginNativeResize(int hit)
+    {
+        if (hit is < 10 or > 17 || WindowState != FormWindowState.Normal || IsZoomed(Handle) ||
+            !GetCursorPos(out var cursor) || (GetAsyncKeyState(0x01) & 0x8000) == 0) return;
+        var p = PointToClient(new Point(cursor.X, cursor.Y));
+        var tolerance = SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi) + 6;
+        if (p.X < -tolerance || p.Y < -tolerance || p.X > ClientSize.Width + tolerance || p.Y > ClientSize.Height + tolerance) return;
+        bool left = p.X >= -tolerance && p.X < tolerance;
+        bool right = p.X >= ClientSize.Width - tolerance && p.X <= ClientSize.Width + tolerance;
+        bool top = p.Y >= -tolerance && p.Y < tolerance;
+        bool bottom = p.Y >= ClientSize.Height - tolerance && p.Y <= ClientSize.Height + tolerance;
+        if (!(hit switch
+        {
+            10 => left, 11 => right, 12 => top, 13 => left && top, 14 => right && top,
+            15 => bottom, 16 => left && bottom, 17 => right && bottom, _ => false,
+        })) return;
+        ReleaseCapture();
+        // WM_NCLBUTTONDOWN gets a screen-coordinate LPARAM, including negative-monitor origins.
+        var screenPoint = (IntPtr)unchecked((cursor.Y << 16) | (cursor.X & 0xffff));
+        SendMessage(Handle, 0x00A1, (IntPtr)hit, screenPoint);
     }
 
     private static AppSettings ReadSettings(JsonElement root)
@@ -309,7 +338,8 @@ internal sealed class WebSettingsForm : Form
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi));
+        // The WebView fills the actual rounded HWND. Never paint a resize-grip border.
+        Padding = Padding.Empty;
         ApplyNativeChrome();
         SendWindowState();
     }
@@ -327,9 +357,8 @@ internal sealed class WebSettingsForm : Form
         var work = Screen.FromControl(this).WorkingArea;
         var scale = DeviceDpi / 96f;
         MinimumSize = new Size(Math.Min((int)(365 * scale), work.Width), Math.Min((int)(330 * scale), work.Height));
-        var grip = SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi);
-        var w = Math.Min(initial ? (int)(936 * scale) + 2 * grip : Width, work.Width);
-        var h = Math.Min(initial ? (int)(790 * scale) + 2 * grip : Height, work.Height);
+        var w = Math.Min(initial ? (int)(936 * scale) : Width, work.Width);
+        var h = Math.Min(initial ? (int)(790 * scale) : Height, work.Height);
         SetBounds(initial ? work.Left + (work.Width - w) / 2 : Math.Clamp(Left, work.Left, work.Right - w),
             initial ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, work.Bottom - h), w, h);
     }
@@ -420,6 +449,8 @@ internal sealed class WebSettingsForm : Form
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, ref uint value, uint size);
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref Native.RECT rect, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Native.POINT point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
 }
