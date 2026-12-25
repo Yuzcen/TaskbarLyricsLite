@@ -18,7 +18,9 @@ public sealed class TrayApp : ApplicationContext
     private readonly LyricsService _lyrics = new();
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
-    private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 3000 };
+    private const int FastLayoutMs = 120, IdleLayoutMs = 800;
+    private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = IdleLayoutMs };
+    private readonly TaskbarLayoutSignals _layoutSignals;
     private readonly System.Windows.Forms.Timer _zTimer = new() { Interval = 200 };
 
     private NotifyIcon _trayIcon = null!;
@@ -31,8 +33,7 @@ public sealed class TrayApp : ApplicationContext
     private SettingsForm? _settingsForm;
 
     private TaskbarLayoutInfo _layout = new();
-    private bool _layoutLogged;
-    private int _layoutMisses;
+    private bool _layoutBusy, _retryIncomplete;
     private PlaybackSnapshot _snapshot = new();
     private long _emptySinceTick;
     private string _trackKey = "";
@@ -64,8 +65,7 @@ public sealed class TrayApp : ApplicationContext
         _watcher.Settings = _settings;
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
-        _layout = TaskbarLayout.Detect();
-        ApplyLayoutToOverlay();
+        _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh);
 
         if (!_demoMode) AutoStart.Apply(_settings.AutoStart);
 
@@ -80,9 +80,14 @@ public sealed class TrayApp : ApplicationContext
         _pollTimer.Start();
         _layoutTimer.Start();
         _zTimer.Start();
+        RefreshLayout(); // 把刚创建的托盘图标也算进去
 
         // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
-        _foregroundHookProc = (_, _, _, _, _, _, _) => _overlay.EnsureAboveTaskbar();
+        _foregroundHookProc = (_, _, _, _, _, _, _) =>
+        {
+            _overlay.EnsureAboveTaskbar();
+            RequestLayoutRefresh();
+        };
         _foregroundHook = Native.SetWinEventHook(
             Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
             IntPtr.Zero, _foregroundHookProc, 0, 0,
@@ -209,6 +214,7 @@ public sealed class TrayApp : ApplicationContext
     {
         _pollTimer.Stop();
         _layoutTimer.Stop();
+        _layoutSignals.Dispose();
         _zTimer.Stop();
         if (_foregroundHook != IntPtr.Zero)
         {
@@ -341,60 +347,56 @@ public sealed class TrayApp : ApplicationContext
 
     // ---------------------------------------------------------------- 布局
 
+    private void RequestLayoutRefresh()
+    {
+        // 合并事件；已经等待一次测量时不要不断重置计时器。
+        if (_layoutTimer.Enabled && _layoutTimer.Interval != FastLayoutMs) _layoutTimer.Interval = FastLayoutMs;
+    }
+
     private void RefreshLayout()
     {
-        TaskbarLayoutInfo layout;
+        if (_layoutBusy) return;
+        _layoutBusy = true;
         try
         {
-            layout = TaskbarLayout.Detect();
-            // 任务栏在切换窗口/动画时 UIA 偶尔会返回空结果，先重试一次再下结论，避免歌词闪没
-            if (layout.GapRect == null && layout.TaskbarRect.Width > 0)
-                layout = TaskbarLayout.Detect();
+            _layoutTimer.Interval = IdleLayoutMs;
+            var layout = TaskbarLayout.Detect(_layout);
+            _layoutSignals.Track(layout.TaskbarHwnd);
+
+            // 只给同一栏的一次不完整 UIA 快照一个短重试；明确没有空间/已折叠则立即让位。
+            if (!_retryIncomplete && layout.Incomplete && _layout.GapRect.HasValue &&
+                layout.TaskbarHwnd == _layout.TaskbarHwnd && layout.TaskbarRect == _layout.TaskbarRect &&
+                layout.Scale == _layout.Scale)
+            {
+                _retryIncomplete = true;
+                RequestLayoutRefresh();
+                return;
+            }
+
+            _retryIncomplete = false;
+            var changed = layout.TaskbarHwnd != _layout.TaskbarHwnd || layout.GapRect != _layout.GapRect ||
+                          layout.TaskbarRect != _layout.TaskbarRect || layout.Scale != _layout.Scale;
+            _layout = layout;
+            if (!changed) return;
+
+            ApplyLayoutToOverlay();
+            Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={layout.GapRect?.ToString() ?? "无"}（缩放 {layout.Scale:F2}，{layout.Source}）");
+            RequestLayoutRefresh(); // 变化后再取一次，覆盖 Explorer 动画的末尾
         }
         catch (Exception ex)
         {
             LogPollError("任务栏布局探测失败: " + ex.Message);
-            return;
+            if (_layout.GapRect.HasValue)
+            {
+                _layout = new TaskbarLayoutInfo();
+                ApplyLayoutToOverlay();
+                RequestLayoutRefresh();
+            }
         }
-
-        if (!_layoutLogged && layout.TaskbarRect.Width > 0)
-        {
-            _layoutLogged = true;
-            Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={(layout.GapRect?.ToString() ?? "无")} " +
-                     $"缩放={layout.Scale:F2} 来源={layout.Source}");
-        }
-
-        if (layout.GapRect == null && layout.TaskbarRect.Width > 0)
-        {
-            // 任务栏仍在但连续测不到空档：可能是瞬时失败，保持现有布局，连续多次才隐藏
-            _layoutMisses++;
-            if (_layoutMisses < 3) return;
-            Log.Info($"[布局] 连续 {_layoutMisses} 次未探测到空档，隐藏歌词");
-        }
-        else
-        {
-            _layoutMisses = 0;
-        }
-
-        var changed = layout.GapRect != _layout.GapRect ||
-                      layout.TaskbarRect != _layout.TaskbarRect ||
-                      Math.Abs(layout.Scale - _layout.Scale) > 0.001;
-        _layout = layout;
-        if (!changed) return;
-
-        if (layout.GapRect is Rectangle gap)
-            Log.Info($"[布局] 歌词区域更新为 {gap}（缩放 {layout.Scale:F2}，{layout.Source}）");
-
-        ApplyLayoutToOverlay();
+        finally { _layoutBusy = false; }
     }
 
-    private void ApplyLayoutToOverlay()
-    {
-        if (_layout.GapRect is Rectangle gap && gap.Width > 0)
-            _overlay.SetBounds(gap, (float)_layout.Scale);
-        else
-            _overlay.SetBounds(Rectangle.Empty, (float)_layout.Scale);
-    }
+    private void ApplyLayoutToOverlay() => _overlay.SetLayout(_layout);
 
     // ---------------------------------------------------------------- 曲目与歌词
 

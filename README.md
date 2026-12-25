@@ -2,7 +2,7 @@
 
 一个简单、轻量的 Windows 任务栏文字歌词工具，衍生自 [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)。
 
-原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 9 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
+原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 10 LTS 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
 
 ![任务栏效果](docs/taskbar.png)
 
@@ -63,18 +63,18 @@
 ## 已知限制
 
 - 只针对主显示器的任务栏；多显示器中副屏任务栏不显示。
-- 专门适配 Windows 11 任务栏（通过 UI Automation 读取开始按钮、应用按钮和托盘图标的位置求空档）；Windows 10 下会退化为用托盘窗口矩形估算，效果可能不如 Win11。
+- 主要适配 Windows 11 的主屏横向任务栏；在经典 Windows 10 任务栏上只使用能够确定边界的空档。任务栏收起、空间太小或无法可靠定位时，歌词会暂时隐藏，而不会占用图标区域。
 - 纯音乐或找不到歌词时会显示「歌名 / 纯音乐，请欣赏」或「歌名 / 暂无歌词」的信息卡。
 - 歌词只绘制在任务栏空档处，不会覆盖任务栏按钮，也不会拦截鼠标点击。
 
 ## 从源码构建
 
-环境：Windows 10 19041 及以上 / Windows 11，.NET 9 SDK，x64。
+环境：Windows 10 19041 及以上 / Windows 11（x64），.NET 10 LTS SDK。19041 为应用目标 API 版本，不代表仍受微软支持；建议使用仍在支持期的 Windows 11 或符合要求的 Windows 10 LTSC（21H2 及以上）。旧版 Windows 未经本次验证。参见 [微软 .NET 10 系统支持列表](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)。
 
 ```powershell
 # 调试构建并运行
 dotnet build src/TaskbarLyricsLite -c Debug
-src/TaskbarLyricsLite/bin/Debug/net9.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.exe
+src/TaskbarLyricsLite/bin/Debug/net10.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.exe
 
 # 发布自包含单文件
 dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained true `
@@ -121,7 +121,7 @@ tools/
 
 - **播放信息**：`Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`。多个会话同时存在时，按「正在播放 + 网易云 + 当前会话」打分选一个。
 - **歌词覆盖层**：一个 `WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST` 的置顶无边框窗口，GDI+ 绘制到 32bpp 预乘位图后拷入 DIB Section，再用 `UpdateLayeredWindow` 整窗推送，逐像素透明、不抢焦点、不接收鼠标。只有动画或长句滚动时绘制计时器才运行，静止时不重绘。窗口以 `Shell_TrayWnd` 为宿主（只设 owner，不是 `WS_CHILD`），系统会始终保持从属窗口在任务栏之上，因此点击任务栏或切换窗口时不会再出现任务栏临时压住歌词的闪没；另有每 200ms 的轻量守护做兜底，任务栏被重建（如 explorer 重启）时自动重建并重新挂靠，前台切换时也会立刻检查。
-- **任务栏空档**：通过 UI Automation 枚举 `Windows.UI.Input.InputSite.WindowClass` 下的按钮（开始、任务视图、应用按钮、托盘图标等），对这些占用区间求补集，取最宽的空闲段；不区分左对齐或居中任务栏。
+- **任务栏空档**：根据 UI Automation 缓存的可见控件矩形和通知区域边界选择空档，适配图标左对齐及居中排列。窗口、任务栏按钮或托盘变化时合并通知后重测，另有定时复查；空档宽度接近时保持原侧，图标挤入则立即按新测量让位。设置中的左 / 中 / 右对齐仍只控制文字在空档内的位置。
 - **DPI**：Per-Monitor V2，按任务栏窗口 DPI 缩放字号与覆盖层坐标。
 
 ## 致谢

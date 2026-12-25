@@ -143,6 +143,18 @@ public sealed class OverlayWindow : IDisposable
         old?.Dispose();
     }
 
+    internal void SetLayout(TaskbarLayoutInfo layout)
+    {
+        if (_disposed) return;
+        // A new Shell_TrayWnd can appear at the exact same screen rectangle as the old one.
+        if (_cachedTaskbar != layout.TaskbarHwnd)
+        {
+            _cachedTaskbar = layout.TaskbarHwnd;
+            if (_cachedTaskbar != IntPtr.Zero) AttachOwner();
+        }
+        SetBounds(layout.GapRect ?? Rectangle.Empty, (float)layout.Scale);
+    }
+
     public void SetBounds(Rectangle bounds, float scale)
     {
         if (_disposed) return;
