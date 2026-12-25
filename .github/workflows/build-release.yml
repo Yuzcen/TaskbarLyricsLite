@@ -33,7 +33,14 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
+      - name: Build developer tools
+        shell: pwsh
+        run: |
+          dotnet build tools/LyricsProbe/LyricsProbe.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/shot/shot.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish self-contained Windows x64
         shell: pwsh
         run: |
@@ -46,6 +53,34 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  TaskbarLyricsLite.exe" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
           Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE
+      - name: Smoke test portable demo
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA 'TaskbarLyricsLite/logs/app.log'
+          $before = if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log -Encoding utf8).Count } else { 0 }
+          $proc = Start-Process -FilePath (Resolve-Path -LiteralPath dist/TaskbarLyricsLite.exe).Path -ArgumentList '--demo' -WindowStyle Hidden -PassThru
+          try {
+            $started = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "Demo exited unexpectedly ($($proc.ExitCode))." }
+              if (Test-Path -LiteralPath $log) {
+                $lines = @(Get-Content -LiteralPath $log -Encoding utf8 | Select-Object -Skip $before)
+                if ($lines -match 'Taskbar Lyrics Lite.*True') { $started = $true; break }
+              }
+            }
+            if (!$started) { throw 'Demo startup log not found.' }
+            Start-Sleep -Seconds 5
+            $proc.Refresh()
+            if ($proc.HasExited) { throw "Demo exited unexpectedly ($($proc.ExitCode))." }
+            $lines = @(Get-Content -LiteralPath $log -Encoding utf8 | Select-Object -Skip $before)
+            if ($lines -match '\[ERROR\]') { throw 'Demo reported an application error.' }
+            Write-Host 'Portable demo initialized and remained running without application errors.'
+          } finally {
+            $proc.Refresh()
+            if (!$proc.HasExited) { Stop-Process -Id $proc.Id }
+          }
       - name: Upload portable build
         uses: actions/upload-artifact@v4
         with:
@@ -84,7 +119,7 @@ jobs:
           Windows x64 便携版，自包含单文件，无需额外安装 .NET 运行时。
 
           - 下载 TaskbarLyricsLite.exe，双击运行。
-          - 支持 Windows 10 2004（19041）及以上 / Windows 11。
+          - 目标 Windows API 版本为 19041；推荐仍受支持的 Windows 11 或兼容的 Windows 10 LTSC。
           - SHA256SUMS.txt 用于校验程序完整性。
           - LICENSE 为 MIT 许可证。
           '@

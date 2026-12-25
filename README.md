@@ -2,7 +2,7 @@
 
 一个简单、轻量的 Windows 任务栏文字歌词工具，衍生自 [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)。
 
-原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 9 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
+原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 10 LTS 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
 
 ![任务栏效果](docs/taskbar.png)
 
@@ -69,12 +69,12 @@
 
 ## 从源码构建
 
-环境：Windows 10 19041 及以上 / Windows 11，.NET 9 SDK，x64。
+环境：Windows 10 19041 及以上 / Windows 11（x64），.NET 10 LTS SDK。19041 为应用目标 API 版本，不代表仍受微软支持；建议使用仍在支持期的 Windows 11 或符合要求的 Windows 10 LTSC（21H2 及以上）。旧版 Windows 未经本次验证。参见 [微软 .NET 10 系统支持列表](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)。
 
 ```powershell
 # 调试构建并运行
 dotnet build src/TaskbarLyricsLite -c Debug
-src/TaskbarLyricsLite/bin/Debug/net9.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.exe
+src/TaskbarLyricsLite/bin/Debug/net10.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.exe
 
 # 发布自包含单文件
 dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained true `
