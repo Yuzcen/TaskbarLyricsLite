@@ -24,7 +24,7 @@
 
 ## 使用
 
-1. 直接运行 `dist/TaskbarLyricsLite.exe`。这是自包含的单文件版本，不需要安装 .NET 运行时。
+1. 在 [Releases](https://github.com/Yuzcen/TaskbarLyricsLite/releases) 下载 `TaskbarLyricsLite.exe`，直接运行即可。它是 Windows x64 自包含的单文件版本，不需要安装 .NET 运行时；源码构建产物位于 `dist/`。
 2. 启动后程序只在系统托盘常驻，歌词会显示在任务栏的空档区域（开始按钮与托盘图标之间）。
 3. 托盘图标左键 = 设置窗口；右键 = 菜单（正在播放 / 显示歌词 / 开机自启 / 设置… / 打开日志文件夹 / 退出）。
 4. 想关闭歌词：托盘右键取消「显示歌词」，或在设置里关闭。
@@ -81,6 +81,11 @@ dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained true
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
 ```
+
+### 自动构建与发布
+
+- 推送到 `main` 或向 `main` 提交 PR 时，GitHub Actions 自动构建 Windows x64 自包含版本；在 Actions 的 Artifacts 中下载构建结果。
+- 发布新版本时，先更新项目文件中的 Version / FileVersion，再将对应的 `v<版本号>` 标签推送到 main 的提交上；构建通过后自动创建 GitHub Release，附带 EXE、SHA-256 校验文件与许可证。
 
 ### 目录结构
 

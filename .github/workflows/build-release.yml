@@ -1,0 +1,92 @@
+name: Windows Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content src/TaskbarLyricsLite/TaskbarLyricsLite.csproj -Raw)
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match project version v$version"
+          }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must belong to main.' }
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Publish self-contained Windows x64
+        shell: pwsh
+        run: |
+          dotnet publish src/TaskbarLyricsLite/TaskbarLyricsLite.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item -LiteralPath dist/TaskbarLyricsLite.exe
+          if ($exe.Length -le 0) { throw 'Published executable is empty.' }
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TaskbarLyricsLite.exe" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+          Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: TaskbarLyricsLite-win-x64
+          path: |
+            dist/TaskbarLyricsLite.exe
+            dist/SHA256SUMS.txt
+            dist/LICENSE
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build
+        uses: actions/download-artifact@v4
+        with:
+          name: TaskbarLyricsLite-win-x64
+          path: dist
+      - name: Verify artifact and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $expected = ((Get-Content dist/SHA256SUMS.txt -Raw) -split '\s+')[0]
+          $actual = (Get-FileHash dist/TaskbarLyricsLite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw 'Executable checksum mismatch.' }
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag --json url 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite." }
+          $notes = @'
+          Windows x64 便携版，自包含单文件，无需额外安装 .NET 运行时。
+
+          - 下载 TaskbarLyricsLite.exe，双击运行。
+          - 支持 Windows 10 2004（19041）及以上 / Windows 11。
+          - SHA256SUMS.txt 用于校验程序完整性。
+          - LICENSE 为 MIT 许可证。
+          '@
+          gh release create $tag dist/TaskbarLyricsLite.exe dist/SHA256SUMS.txt dist/LICENSE --verify-tag --title "TaskbarLyricsLite $tag" --notes $notes --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
