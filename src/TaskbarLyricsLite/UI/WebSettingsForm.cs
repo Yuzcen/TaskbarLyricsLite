@@ -14,6 +14,8 @@ internal sealed class WebSettingsForm : Form
     private readonly Func<string?> _openLogs;
     private WebView2? _web;
     private bool _ready, _initializing, _failed;
+    private bool? _lastMaximizedChrome;
+    private bool _reportedChrome;
     private readonly System.Windows.Forms.Timer _startupTimeout = new() { Interval = 15000 };
     public event Action? RuntimeFailed;
 
@@ -50,10 +52,64 @@ internal sealed class WebSettingsForm : Form
         get
         {
             var cp = base.CreateParams;
-            // Borderless custom chrome backed by real Windows resize/snap/minimize/maximize semantics.
-            cp.Style |= 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000;
+            // The non-client area is still entirely custom (WM_NCCALCSIZE).
+            // WS_CAPTION + WS_THICKFRAME describe an ordinary resizable top-level window
+            // to DWM so it can provide native clipping, shadow and window gestures.
+            const int WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000;
+            const int WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
+            cp.Style |= WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
             return cp;
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        _lastMaximizedChrome = null;
+        ApplyNativeChrome(force: true);
+    }
+
+    // https://learn.microsoft.com/windows/apps/desktop/modernize/apply-rounded-corners
+    // https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
+    private void ApplyNativeChrome(bool force = false)
+    {
+        if (!IsHandleCreated || IsDisposed) return;
+        var maximized = WindowState == FormWindowState.Maximized || IsZoomed(Handle);
+        if (!force && _lastMaximizedChrome == maximized) return;
+        _lastMaximizedChrome = maximized;
+        try
+        {
+            // Opt the custom chrome into the OS's real rounded corners. DWM itself
+            // decides whether a snapped/maximized window should be square.
+            uint preference = maximized ? 1u : 2u; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+            uint border = 0xFFFFFFFE; // DWMWA_COLOR_NONE: no system outline; shadow remains native
+            uint dark = 1;
+            var cornerHr = DwmSetWindowAttribute(Handle, 33, ref preference, sizeof(uint));
+            var borderHr = DwmSetWindowAttribute(Handle, 34, ref border, sizeof(uint));
+            var darkHr = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(uint));
+            if (darkHr != 0) DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(uint));
+            if (!_reportedChrome)
+            {
+                _reportedChrome = true;
+                Log.Info($"[界面] DWM 外框: corner=0x{cornerHr:X8}, border=0x{borderHr:X8}");
+            }
+            // Before Windows 11, or in sessions that don't provide rounded corners,
+            // leave the native rectangular fallback intact (no window region/per-pixel alpha).
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        ApplyNativeChrome(force: true);
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        ApplyNativeChrome(force: true);
     }
 
     protected override async void OnShown(EventArgs e)
@@ -184,7 +240,7 @@ internal sealed class WebSettingsForm : Form
                     break;
                 case "maximize":
                     if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
-                    else { MaximizedBounds = Screen.FromControl(this).WorkingArea; WindowState = FormWindowState.Maximized; }
+                    else WindowState = FormWindowState.Maximized;
                     SendWindowState();
                     break;
                 case "drag":
@@ -253,13 +309,15 @@ internal sealed class WebSettingsForm : Form
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(Math.Max(4, (int)(4 * DeviceDpi / 96f)));
+        Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi));
+        ApplyNativeChrome();
         SendWindowState();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        ApplyNativeChrome(force: true);
         BeginInvoke(() => FitToWorkingArea(initial: false));
     }
 
@@ -269,8 +327,9 @@ internal sealed class WebSettingsForm : Form
         var work = Screen.FromControl(this).WorkingArea;
         var scale = DeviceDpi / 96f;
         MinimumSize = new Size(Math.Min((int)(365 * scale), work.Width), Math.Min((int)(330 * scale), work.Height));
-        var w = Math.Min(initial ? (int)(936 * scale) + 8 : Width, work.Width);
-        var h = Math.Min(initial ? (int)(790 * scale) + 8 : Height, work.Height);
+        var grip = SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi);
+        var w = Math.Min(initial ? (int)(936 * scale) + 2 * grip : Width, work.Width);
+        var h = Math.Min(initial ? (int)(790 * scale) + 2 * grip : Height, work.Height);
         SetBounds(initial ? work.Left + (work.Width - w) / 2 : Math.Clamp(Left, work.Left, work.Right - w),
             initial ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, work.Bottom - h), w, h);
     }
@@ -306,17 +365,40 @@ internal sealed class WebSettingsForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x0083) { m.Result = IntPtr.Zero; return; } // WM_NCCALCSIZE: all client, no unwanted system frame
+        if (m.Msg == 0x0083) // WM_NCCALCSIZE: custom client with native outer frame/shadow
+        {
+            // Standard maximized captioned windows extend their invisible resize frame
+            // beyond the work area. Our custom full-client window must not place UI there.
+            // The first RECT is the proposed window rect for both wParam variants.
+            if (m.LParam != IntPtr.Zero && IsZoomed(m.HWnd))
+            {
+                var proposed = Marshal.PtrToStructure<Native.RECT>(m.LParam);
+                var monitor = MonitorFromRect(ref proposed, Native.MONITOR_DEFAULTTONEAREST);
+                var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+                if (monitor != IntPtr.Zero && Native.GetMonitorInfo(monitor, ref info))
+                {
+                    var client = SettingsWindowChromeGeometry.MaximizedClient(proposed.ToRectangle(), info.rcWork.ToRectangle());
+                    Marshal.StructureToPtr(new Native.RECT
+                    {
+                        Left = client.Left, Top = client.Top, Right = client.Right, Bottom = client.Bottom,
+                    }, m.LParam, false);
+                }
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
         if (m.Msg == 0x0084 && WindowState == FormWindowState.Normal)
         {
             var point = PointToClient(new Point(unchecked((short)m.LParam.ToInt64()), unchecked((short)(m.LParam.ToInt64() >> 16))));
-            int edge = Math.Max(4, (int)(4 * DeviceDpi / 96f));
+            int edge = SettingsWindowChromeGeometry.ResizeGrip(DeviceDpi);
             bool l = point.X < edge, r = point.X >= ClientSize.Width - edge;
             bool t = point.Y < edge, b = point.Y >= ClientSize.Height - edge;
             var hit = t ? (l ? 13 : r ? 14 : 12) : b ? (l ? 16 : r ? 17 : 15) : l ? 10 : r ? 11 : 1;
             m.Result = (IntPtr)hit; return;
         }
         base.WndProc(ref m);
+        if (m.Msg is 0x031A or 0x031E or 0x0320) // theme, composition, system accent changes
+            ApplyNativeChrome(force: true);
     }
 
     protected override void Dispose(bool disposing)
@@ -335,6 +417,9 @@ internal sealed class WebSettingsForm : Form
         base.Dispose(disposing);
     }
 
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, ref uint value, uint size);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref Native.RECT rect, uint flags);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
 }

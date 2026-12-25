@@ -1,3 +1,4 @@
+using System.Drawing;
 using TaskbarLyricsLite;
 using TaskbarLyricsLite.UI;
 
@@ -66,5 +67,30 @@ Check(live.PrimarySize == 30 && live.SecondaryOpacity == 10, "native normalizati
 session.Revert();
 Check(live.Alignment == TextAlignment.Right && !live.AutoAvoid && live.EffectiveAlignment == TextAlignment.Center,
     "disabled avoidance retains original stored alignment");
-Console.WriteLine($"PASS: {checks} settings transaction checks.");
+// A captioned maximized window has a hidden resize frame outside its monitor work area.
+foreach (var dpi in new[] { 96, 120, 144, 168, 192 })
+{
+    Check(SettingsWindowChromeGeometry.ResizeGrip(dpi) == dpi / 24, $"resize grip at {dpi} DPI");
+    var edge = dpi / 12;
+    foreach (var monitorOrigin in new[] { new Point(0, 0), new Point(-2560, 120), new Point(1920, -1080) })
+    foreach (var taskbar in new[] { "bottom", "top", "left", "right" })
+    {
+        var monitor = new Rectangle(monitorOrigin.X, monitorOrigin.Y, 1920, 1080);
+        var work = taskbar switch
+        {
+            "bottom" => new Rectangle(monitor.Left, monitor.Top, monitor.Width, monitor.Height - 48),
+            "top" => new Rectangle(monitor.Left, monitor.Top + 48, monitor.Width, monitor.Height - 48),
+            "left" => new Rectangle(monitor.Left + 48, monitor.Top, monitor.Width - 48, monitor.Height),
+            _ => new Rectangle(monitor.Left, monitor.Top, monitor.Width - 48, monitor.Height)
+        };
+        var proposed = Rectangle.Inflate(work, edge, edge);
+        Check(SettingsWindowChromeGeometry.MaximizedClient(proposed, work) == work,
+            $"maximized client at {dpi} DPI / {monitorOrigin} / {taskbar}");
+        Check(SettingsWindowChromeGeometry.MaximizedClient(work, work) == work, "already-correct maximized client");
+    }
+}
+var offMonitor = new Rectangle(-1000, -1000, 400, 300);
+Check(SettingsWindowChromeGeometry.MaximizedClient(offMonitor, new Rectangle(0, 0, 1920, 1032)) == offMonitor,
+    "safe fallback if proposed monitor work area does not intersect");
+Console.WriteLine($"PASS: {checks} settings transaction and window chrome geometry checks.");
 Directory.Delete(root, recursive: true);
