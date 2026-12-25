@@ -30,10 +30,13 @@
 
   <ItemGroup>
     <PackageReference Include="Interop.UIAutomationClient" Version="10.16299.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="TaskbarLyricsLite.app.ico" />
+    <EmbeddedResource Include="UI\SettingsPage.html" LogicalName="TaskbarLyricsLite.SettingsPage.html" />
+    <InternalsVisibleTo Include="SettingsSessionChecks" />
   </ItemGroup>
 
 </Project>

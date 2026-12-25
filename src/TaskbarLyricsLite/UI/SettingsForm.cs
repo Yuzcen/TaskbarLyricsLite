@@ -20,12 +20,17 @@ public sealed class SettingsForm : Form
     private bool _suppress;
 
     private readonly PreviewPanel _preview;
+    private readonly ToggleSwitch _tglShow = new();
     private readonly ToggleSwitch _tglOther = new();
     private readonly ToggleSwitch _tglTitle = new();
     private readonly ToggleSwitch _tglAnim = new();
     private readonly ToggleSwitch _tglAvoid = new();
     private readonly ToggleSwitch _tglBoldP = new();
     private readonly ToggleSwitch _tglBoldS = new();
+    private readonly ToggleSwitch _tglItalicP = new();
+    private readonly ToggleSwitch _tglItalicS = new();
+    private readonly ToggleSwitch _tglUnderlineP = new();
+    private readonly ToggleSwitch _tglUnderlineS = new();
     private readonly ToggleSwitch _tglAutoStart = new();
     private readonly ToggleSwitch _tglFullscreen = new();
 
@@ -99,7 +104,7 @@ public sealed class SettingsForm : Form
             Controls.Add(cmb);
         }
 
-        foreach (var tgl in new[] { _tglOther, _tglTitle, _tglAnim, _tglAvoid, _tglBoldP, _tglBoldS, _tglAutoStart, _tglFullscreen })
+        foreach (var tgl in new[] { _tglShow, _tglOther, _tglTitle, _tglAnim, _tglAvoid, _tglBoldP, _tglItalicP, _tglUnderlineP, _tglBoldS, _tglItalicS, _tglUnderlineS, _tglAutoStart, _tglFullscreen })
         {
             tgl.Size = new Size(44, 24);
             Controls.Add(tgl);
@@ -195,6 +200,7 @@ public sealed class SettingsForm : Form
     {
         var y = 112;
         y = AddSection("歌词显示", y);
+        y = AddRow("显示歌词", _tglShow, y, "在任务栏上显示当前播放的歌词。");
         y = AddRow("同时识别其他播放器", _tglOther, y, "默认只识别网易云音乐（SMTC）。开启后也会识别 QQ 音乐、Spotify、浏览器等上报系统媒体会话的应用。");
         y = AddRow("显示歌名开场", _tglTitle, y, "第一句歌词出现前，显示歌名与歌手。关闭后在第一句之前直接显示第一句歌词。");
         y = AddRow("切行切换动画", _tglAnim, y, "歌词切换时淡入并轻微横向滑动。");
@@ -206,10 +212,14 @@ public sealed class SettingsForm : Form
         y = AddRow("主歌词字号", _numSizeP, y, "单位 pt，会随显示器 DPI 自动缩放。");
         y = AddRow("次行字号", _numSizeS, y, "单位 pt，会随显示器 DPI 自动缩放。");
         y = AddRow("主歌词加粗", _tglBoldP, y);
+        y = AddRow("主歌词斜体", _tglItalicP, y);
+        y = AddRow("主歌词下划线", _tglUnderlineP, y);
         y = AddRow("次行加粗", _tglBoldS, y);
+        y = AddRow("次行斜体", _tglItalicS, y);
+        y = AddRow("次行下划线", _tglUnderlineS, y);
         y = AddRow("主歌词颜色", _btnColorP, y, "点击选择颜色。");
         y = AddRow("次行颜色", _btnColorS, y, "点击选择颜色。");
-        y = AddRow("次行透明度", _numOpacity, y, "0 为完全透明，100 为完全不透明（%）。");
+        y = AddRow("次行透明度", _numOpacity, y, "数值越低则次行越透明，100 为完全不透明（%）。");
         y = AddRow("对齐方式", _cmbAlign, y, "居中优先使用任务栏物理中线；左右对齐则按安全空档边缘排列。");
         y = AddRow("自动避让", _tglAvoid, y, "开启：避免覆盖任务栏图标，中心被占用时移至安全空档。关闭：固定于任务栏中线，可能遮住图标，但不拦截点击。");
 
@@ -219,7 +229,8 @@ public sealed class SettingsForm : Form
         y = AddRow("开机自启", _tglAutoStart, y, "登录 Windows 后自动启动（写入当前用户启动项，不需要管理员权限）。");
         y = AddRow("全屏应用时隐藏", _tglFullscreen, y, "检测到全屏应用或游戏时暂时隐藏任务栏歌词。");
 
-        var footerY = ClientSize.Height - 48;
+        var footerY = y + 12;
+        AutoScrollMinSize = new Size(0, footerY + 54);
         var btnLogs = MakeButton("打开日志", false);
         btnLogs.Location = new Point(24, footerY);
         btnLogs.Size = new Size(112, 30);
@@ -267,10 +278,13 @@ public sealed class SettingsForm : Form
         var right = ClientSize.Width - 24;
         var controlY = y + (30 - control.Height) / 2;
         control.Location = new Point(right - control.Width, controlY);
+        control.AccessibleName = label;
+        if (control is ToggleSwitch) control.AccessibleRole = AccessibleRole.CheckButton;
         if (!string.IsNullOrEmpty(tip))
         {
             _tooltip.SetToolTip(lbl, tip);
             _tooltip.SetToolTip(control, tip);
+            control.AccessibleDescription = tip;
         }
 
         return y + 30;
@@ -328,12 +342,17 @@ public sealed class SettingsForm : Form
             _btnColorP.SwatchColor = _primaryColor;
             _btnColorS.SwatchColor = _secondaryColor;
 
+            _tglShow.Checked = s.ShowLyrics;
             _tglOther.Checked = s.IncludeOtherPlayers;
             _tglTitle.Checked = s.ShowTitleCard;
             _tglAnim.Checked = s.Animate;
             _tglAvoid.Checked = s.AutoAvoid;
             _tglBoldP.Checked = s.PrimaryBold;
             _tglBoldS.Checked = s.SecondaryBold;
+            _tglItalicP.Checked = s.PrimaryItalic;
+            _tglItalicS.Checked = s.SecondaryItalic;
+            _tglUnderlineP.Checked = s.PrimaryUnderline;
+            _tglUnderlineS.Checked = s.SecondaryUnderline;
             _tglAutoStart.Checked = s.AutoStart;
             _tglFullscreen.Checked = s.HideWhenFullscreen;
 
@@ -374,12 +393,17 @@ public sealed class SettingsForm : Form
         if (_suppress) return;
 
         var s = _settings.Clone();
+        s.ShowLyrics = _tglShow.Checked;
         s.IncludeOtherPlayers = _tglOther.Checked;
         s.ShowTitleCard = _tglTitle.Checked;
         s.Animate = _tglAnim.Checked;
         s.AutoAvoid = _tglAvoid.Checked;
         s.PrimaryBold = _tglBoldP.Checked;
         s.SecondaryBold = _tglBoldS.Checked;
+        s.PrimaryItalic = _tglItalicP.Checked;
+        s.SecondaryItalic = _tglItalicS.Checked;
+        s.PrimaryUnderline = _tglUnderlineP.Checked;
+        s.SecondaryUnderline = _tglUnderlineS.Checked;
         s.AutoStart = _tglAutoStart.Checked;
         s.HideWhenFullscreen = _tglFullscreen.Checked;
         s.Secondary = (SecondaryMode)Math.Clamp(_cmbSecondary.SelectedIndex, 0, 3);
@@ -491,8 +515,9 @@ public sealed class SettingsForm : Form
             var innerPad = 8f * scale;
             var frame = new OverlayFrame
             {
-                CurPrimary = "故事的小黄花",
-                CurSecondary = "从出生那年就飘着",
+                CurPrimary = _settings.ShowLyrics ? "沿着微光前行" : "",
+                CurSecondary = !_settings.ShowLyrics || _settings.Secondary == SecondaryMode.None ? "" :
+                    _settings.Secondary == SecondaryMode.NextOnly ? "让风带走喧嚣" : "Follow the quiet light",
                 CurOpacity = 1f,
             };
 

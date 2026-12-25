@@ -19,25 +19,13 @@ public sealed class OverlayStyle : IDisposable
 
     public static OverlayStyle Create(AppSettings settings, float scale)
     {
-        FontFamily family;
-        try
-        {
-            family = new FontFamily(settings.FontFamily);
-        }
-        catch (ArgumentException)
-        {
-            family = new FontFamily("Microsoft YaHei UI");
-        }
-
         // Settings store points at 96 DPI. Convert to physical pixels once; a Point font
         // with a pre-scaled size would be scaled again by a high-DPI Graphics surface.
         const float pointToDip = 96f / 72f;
-        var primaryFont = new Font(
-            family, settings.PrimarySize * pointToDip * scale,
-            settings.PrimaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
-        var secondaryFont = new Font(
-            family, settings.SecondarySize * pointToDip * scale,
-            settings.SecondaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        var primaryFont = CreateFont(settings.FontFamily, settings.PrimarySize * pointToDip * scale,
+            ComposeFontStyle(settings.PrimaryBold, settings.PrimaryItalic, settings.PrimaryUnderline));
+        var secondaryFont = CreateFont(settings.FontFamily, settings.SecondarySize * pointToDip * scale,
+            ComposeFontStyle(settings.SecondaryBold, settings.SecondaryItalic, settings.SecondaryUnderline));
 
         return new OverlayStyle
         {
@@ -49,6 +37,31 @@ public sealed class OverlayStyle : IDisposable
             Alignment = settings.EffectiveAlignment,
             Scale = scale,
         };
+    }
+
+    public static FontStyle ComposeFontStyle(bool bold, bool italic, bool underline)
+        => (bold ? FontStyle.Bold : FontStyle.Regular) |
+           (italic ? FontStyle.Italic : FontStyle.Regular) |
+           (underline ? FontStyle.Underline : FontStyle.Regular);
+
+    private static Font CreateFont(string requested, float physicalSize, FontStyle style)
+    {
+        // Some installed families lack one or more faces; retain the requested
+        // typography by trying a capable UI family rather than losing B/I/U.
+        foreach (var name in new[] { requested, "Microsoft YaHei UI", "Segoe UI", "Arial" }.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var family = new FontFamily(name);
+                return new Font(family, physicalSize, style, GraphicsUnit.Pixel);
+            }
+            catch (ArgumentException)
+            {
+                // The family/face is unavailable; continue with a safe fallback.
+            }
+        }
+
+        return new Font(FontFamily.GenericSansSerif, physicalSize, style, GraphicsUnit.Pixel);
     }
 
     public void Dispose()
