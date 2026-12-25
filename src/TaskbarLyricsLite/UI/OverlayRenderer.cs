@@ -19,22 +19,13 @@ public sealed class OverlayStyle : IDisposable
 
     public static OverlayStyle Create(AppSettings settings, float scale)
     {
-        FontFamily family;
-        try
-        {
-            family = new FontFamily(settings.FontFamily);
-        }
-        catch (ArgumentException)
-        {
-            family = new FontFamily("Microsoft YaHei UI");
-        }
-
-        var primaryFont = new Font(
-            family, settings.PrimarySize * scale,
-            settings.PrimaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
-        var secondaryFont = new Font(
-            family, settings.SecondarySize * scale,
-            settings.SecondaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+        // Settings store points at 96 DPI. Convert to physical pixels once; a Point font
+        // with a pre-scaled size would be scaled again by a high-DPI Graphics surface.
+        const float pointToDip = 96f / 72f;
+        var primaryFont = CreateFont(settings.FontFamily, settings.PrimarySize * pointToDip * scale,
+            ComposeFontStyle(settings.PrimaryBold, settings.PrimaryItalic, settings.PrimaryUnderline));
+        var secondaryFont = CreateFont(settings.FontFamily, settings.SecondarySize * pointToDip * scale,
+            ComposeFontStyle(settings.SecondaryBold, settings.SecondaryItalic, settings.SecondaryUnderline));
 
         return new OverlayStyle
         {
@@ -43,9 +34,34 @@ public sealed class OverlayStyle : IDisposable
             PrimaryColor = ColorUtil.Parse(settings.PrimaryColor, Color.White),
             SecondaryColor = ColorUtil.Parse(settings.SecondaryColor, Color.White),
             SecondaryOpacity = settings.SecondaryOpacity / 100.0,
-            Alignment = settings.Alignment,
+            Alignment = settings.EffectiveAlignment,
             Scale = scale,
         };
+    }
+
+    public static FontStyle ComposeFontStyle(bool bold, bool italic, bool underline)
+        => (bold ? FontStyle.Bold : FontStyle.Regular) |
+           (italic ? FontStyle.Italic : FontStyle.Regular) |
+           (underline ? FontStyle.Underline : FontStyle.Regular);
+
+    private static Font CreateFont(string requested, float physicalSize, FontStyle style)
+    {
+        // Some installed families lack one or more faces; retain the requested
+        // typography by trying a capable UI family rather than losing B/I/U.
+        foreach (var name in new[] { requested, "Microsoft YaHei UI", "Segoe UI", "Arial" }.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var family = new FontFamily(name);
+                return new Font(family, physicalSize, style, GraphicsUnit.Pixel);
+            }
+            catch (ArgumentException)
+            {
+                // The family/face is unavailable; continue with a safe fallback.
+            }
+        }
+
+        return new Font(FontFamily.GenericSansSerif, physicalSize, style, GraphicsUnit.Pixel);
     }
 
     public void Dispose()
@@ -88,6 +104,7 @@ public static class OverlayRenderer
     public static void Draw(Graphics g, float width, float height, OverlayStyle style, in OverlayFrame frame, bool preview = false)
     {
         var saved = g.Save();
+        g.PageUnit = GraphicsUnit.Pixel;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = preview ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.AntiAlias;

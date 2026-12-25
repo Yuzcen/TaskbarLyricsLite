@@ -27,6 +27,7 @@ public sealed class AppSettings
     public bool IncludeOtherPlayers { get; set; } = false;
     public bool ShowTitleCard { get; set; } = true;
     public bool Animate { get; set; } = true;
+    public bool AutoAvoid { get; set; } = true;
     public SecondaryMode Secondary { get; set; } = SecondaryMode.TranslationThenNext;
 
     // 字体与颜色
@@ -34,11 +35,17 @@ public sealed class AppSettings
     public float PrimarySize { get; set; } = 10.5f;
     public float SecondarySize { get; set; } = 9f;
     public bool PrimaryBold { get; set; } = true;
+    public bool PrimaryItalic { get; set; }
+    public bool PrimaryUnderline { get; set; }
     public bool SecondaryBold { get; set; } = false;
+    public bool SecondaryItalic { get; set; }
+    public bool SecondaryUnderline { get; set; }
     public string PrimaryColor { get; set; } = "#FFFFFF";
     public string SecondaryColor { get; set; } = "#FFFFFF";
     public int SecondaryOpacity { get; set; } = 72;
     public TextAlignment Alignment { get; set; } = TextAlignment.Center;
+    [JsonIgnore]
+    public TextAlignment EffectiveAlignment => AutoAvoid ? Alignment : TextAlignment.Center;
 
     // 同步与行为
     public int LyricOffsetMs { get; set; }
@@ -50,8 +57,8 @@ public sealed class AppSettings
     public void Normalize()
     {
         if (string.IsNullOrWhiteSpace(FontFamily)) FontFamily = "Microsoft YaHei UI";
-        PrimarySize = Math.Clamp(PrimarySize, 6f, 30f);
-        SecondarySize = Math.Clamp(SecondarySize, 6f, 26f);
+        PrimarySize = float.IsFinite(PrimarySize) ? Math.Clamp(PrimarySize, 6f, 30f) : 10.5f;
+        SecondarySize = float.IsFinite(SecondarySize) ? Math.Clamp(SecondarySize, 6f, 26f) : 9f;
         SecondaryOpacity = Math.Clamp(SecondaryOpacity, 10, 100);
         LyricOffsetMs = Math.Clamp(LyricOffsetMs, -5000, 5000);
         if (!Enum.IsDefined(Secondary)) Secondary = SecondaryMode.TranslationThenNext;
@@ -98,34 +105,72 @@ public static class SettingsStore
         return defaults;
     }
 
-    public static void Save(AppSettings settings)
+    public static void Save(AppSettings settings) => TrySave(settings, out _);
+
+    // Write beside the destination so a successful move is atomic. A failed write
+    // must not replace the last committed settings; callers can surface the error.
+    public static bool TrySave(AppSettings settings, out string? error)
     {
+        string? tmp = null;
         try
         {
             Directory.CreateDirectory(AppPaths.ConfigDir);
-            var json = JsonSerializer.Serialize(settings, JsonOptions);
-            var tmp = AppPaths.SettingsFile + ".tmp";
-            File.WriteAllText(tmp, json);
+            var copy = settings.Clone();
+            copy.Normalize();
+            var json = JsonSerializer.Serialize(copy, JsonOptions);
+            tmp = AppPaths.SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true);
+                writer.Write(json);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(tmp, AppPaths.SettingsFile, overwrite: true);
+            error = null;
+            return true;
         }
         catch (Exception ex)
         {
+            error = ex.Message;
             Log.Warn("保存设置失败: " + ex.Message);
+            return false;
+        }
+        finally
+        {
+            if (tmp is not null)
+            {
+                try { File.Delete(tmp); }
+                catch { /* best effort cleanup of our own temporary file */ }
+            }
         }
     }
 }
 
 public static class AppPaths
 {
-    public static string ConfigDir { get; } = Path.Combine(
+    public static string ConfigDir { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TaskbarLyricsLite");
 
-    public static string DataDir { get; } = Path.Combine(
+    public static string DataDir { get; private set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskbarLyricsLite");
 
-    public static string LogsDir { get; } = Path.Combine(DataDir, "logs");
-    public static string CacheDir { get; } = Path.Combine(DataDir, "cache");
-    public static string SettingsFile { get; } = Path.Combine(ConfigDir, "settings.json");
-    public static string LogFile { get; } = Path.Combine(LogsDir, "app.log");
-    public static string LyricsCacheFile { get; } = Path.Combine(CacheDir, "lyrics-cache.json");
+    public static bool IsIsolated { get; private set; }
+
+    // Must be called before settings/cache/log initialization. This never mutates
+    // the production directories and is intended for opt-in testing.
+    public static void ConfigureIsolation(string root)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        var full = Path.GetFullPath(root);
+        ConfigDir = Path.Combine(full, "config");
+        DataDir = Path.Combine(full, "data");
+        IsIsolated = true;
+    }
+
+    public static string LogsDir => Path.Combine(DataDir, "logs");
+    public static string CacheDir => Path.Combine(DataDir, "cache");
+    public static string SettingsFile => Path.Combine(ConfigDir, "settings.json");
+    public static string LogFile => Path.Combine(LogsDir, "app.log");
+    public static string LyricsCacheFile => Path.Combine(CacheDir, "lyrics-cache.json");
 }

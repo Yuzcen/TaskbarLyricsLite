@@ -12,7 +12,9 @@ public sealed class TrayApp : ApplicationContext
     private const int AnimHeaderIndex = -2;
 
     private readonly bool _demoMode;
+    private readonly bool _allowIsolatedOverlay;
     private AppSettings _settings;
+    private AppSettings _committedSettings;
     private readonly OverlayWindow _overlay;
     private readonly SmtcWatcher _watcher = new();
     private readonly LyricsService _lyrics = new();
@@ -31,6 +33,9 @@ public sealed class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem _miAutoStart = new("开机自启");
     private readonly ToolStripMenuItem _miNowPlaying = new("未在播放") { Enabled = false };
     private SettingsForm? _settingsForm;
+    private WebSettingsForm? _webSettingsForm;
+    private SettingsEditSession? _editSession;
+    private bool _runtimeFailed;
 
     private TaskbarLayoutInfo _layout = new();
     private bool _layoutBusy, _retryIncomplete;
@@ -56,18 +61,22 @@ public sealed class TrayApp : ApplicationContext
     private int _demoIndex = -1;
     private long _demoNextTick;
 
-    public TrayApp(bool demoMode)
+    public TrayApp(bool demoMode, bool showSettings = false, bool nativeSettings = false, bool isolatedOverlay = false)
     {
         _demoMode = demoMode;
+        _allowIsolatedOverlay = isolatedOverlay;
+        _runtimeFailed = nativeSettings;
         _settings = SettingsStore.Load();
         if (!File.Exists(AppPaths.SettingsFile)) SettingsStore.Save(_settings);
+        _committedSettings = _settings.Clone();
 
         _watcher.Settings = _settings;
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
+        _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
         _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh);
 
-        if (!_demoMode) AutoStart.Apply(_settings.AutoStart);
+        if (!_demoMode && !AppPaths.IsIsolated) AutoStart.Apply(_settings.AutoStart);
 
         BuildTray();
         Log.Info($"启动 Taskbar Lyrics Lite | 配置={AppPaths.SettingsFile} | 演示模式={_demoMode}");
@@ -85,6 +94,7 @@ public sealed class TrayApp : ApplicationContext
         // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
         _foregroundHookProc = (_, _, _, _, _, _, _) =>
         {
+            RefreshForegroundVisibility();
             _overlay.EnsureAboveTaskbar();
             RequestLayoutRefresh();
         };
@@ -92,6 +102,7 @@ public sealed class TrayApp : ApplicationContext
             Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
             IntPtr.Zero, _foregroundHookProc, 0, 0,
             Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+        if (showSettings) ShowSettings();
     }
 
     // ---------------------------------------------------------------- 托盘
@@ -127,18 +138,13 @@ public sealed class TrayApp : ApplicationContext
 
         _miShow.Click += (_, _) =>
         {
-            var s = _settings.Clone();
-            s.ShowLyrics = !s.ShowLyrics;
-            OnSettingsChanged(s);
-            _settingsForm?.UpdateSettings(_settings);
+            var enabled = !_settings.ShowLyrics;
+            ApplyTrayEdit(s => s.ShowLyrics = enabled);
         };
-
         _miAutoStart.Click += (_, _) =>
         {
-            var s = _settings.Clone();
-            s.AutoStart = !s.AutoStart;
-            OnSettingsChanged(s);
-            _settingsForm?.UpdateSettings(_settings);
+            var enabled = !_committedSettings.AutoStart;
+            ApplyTrayEdit(s => s.AutoStart = enabled);
         };
 
         _menu.Items.Add(_miNowPlaying);
@@ -169,7 +175,7 @@ public sealed class TrayApp : ApplicationContext
     private void UpdateMenuChecks()
     {
         _miShow.Checked = _settings.ShowLyrics;
-        _miAutoStart.Checked = _settings.AutoStart;
+        _miAutoStart.Checked = _committedSettings.AutoStart;
         _miNowPlaying.Text = _hasTrack && _query != null
             ? "正在播放：" + Truncate($"{_query.Title} - {_query.Artist}", 34)
             : "未在播放";
@@ -181,15 +187,54 @@ public sealed class TrayApp : ApplicationContext
     private void ShowSettings()
     {
         Log.Info("[界面] 打开设置窗口");
-        if (_settingsForm == null)
+        if (_webSettingsForm is { IsDisposed: false })
+        {
+            if (_webSettingsForm.WindowState == FormWindowState.Minimized)
+                _webSettingsForm.WindowState = FormWindowState.Normal;
+            _webSettingsForm.Activate();
+            _webSettingsForm.BringToFront();
+            return;
+        }
+
+        if (!_runtimeFailed && WebSettingsForm.RuntimeAvailable())
+        {
+            var session = new SettingsEditSession(_committedSettings, ApplyRuntimeSettings, CommitSettings);
+            var form = new WebSettingsForm(session, OpenLogs);
+            _editSession = session;
+            _webSettingsForm = form;
+            form.FormClosed += (_, _) => ReleaseWebSettings(form);
+            form.Disposed += (_, _) => ReleaseWebSettings(form);
+            form.RuntimeFailed += () =>
+            {
+                _runtimeFailed = true;
+                ReleaseWebSettings(form);
+                ShowNativeSettings();
+            };
+            form.Show();
+            form.Activate();
+            Native.SetForegroundWindow(form.Handle);
+            return;
+        }
+
+        ShowNativeSettings();
+    }
+
+    private void ReleaseWebSettings(WebSettingsForm form)
+    {
+        if (_webSettingsForm != form) return;
+        _webSettingsForm = null;
+        _editSession = null;
+        Log.Info("[界面] WebView2 设置窗口已释放");
+    }
+
+    private void ShowNativeSettings()
+    {
+        if (_settingsForm == null || _settingsForm.IsDisposed)
         {
             _settingsForm = new SettingsForm(_settings);
-            _settingsForm.SettingsChanged += OnSettingsChanged;
+            _settingsForm.SettingsChanged += OnNativeSettingsChanged;
         }
-        else
-        {
-            _settingsForm.UpdateSettings(_settings);
-        }
+        else _settingsForm.UpdateSettings(_settings);
 
         if (!_settingsForm.Visible) _settingsForm.Show();
         _settingsForm.Activate();
@@ -197,21 +242,28 @@ public sealed class TrayApp : ApplicationContext
         Native.SetForegroundWindow(_settingsForm.Handle);
     }
 
-    private static void OpenLogs()
+    private static string? OpenLogs()
     {
         try
         {
             Directory.CreateDirectory(AppPaths.LogsDir);
             Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.LogsDir) { UseShellExecute = true });
+            return null;
         }
         catch (Exception ex)
         {
             Log.Warn("打开日志目录失败: " + ex.Message);
+            return "打开日志目录失败 " + ex.Message;
         }
     }
 
     private void ExitApplication()
     {
+        if (_webSettingsForm is { IsDisposed: false } form)
+        {
+            form.Close();
+            if (!form.IsDisposed) return; // unfinished settings: user chose cancel
+        }
         _pollTimer.Stop();
         _layoutTimer.Stop();
         _layoutSignals.Dispose();
@@ -233,33 +285,95 @@ public sealed class TrayApp : ApplicationContext
 
     // ---------------------------------------------------------------- 设置
 
-    private void OnSettingsChanged(AppSettings next)
+    private void ApplyTrayEdit(Action<AppSettings> change)
+    {
+        if (_editSession != null)
+        {
+            string? error;
+            try { error = _editSession.External(change); }
+            catch (Exception ex) { error = "无法应用托盘设置 " + ex.Message; Log.Warn(error); }
+            _webSettingsForm?.ExternalStateChanged(error);
+            return;
+        }
+
+        var s = _committedSettings.Clone();
+        change(s);
+        OnNativeSettingsChanged(s);
+        _settingsForm?.UpdateSettings(_settings);
+    }
+
+    private void OnNativeSettingsChanged(AppSettings next)
+    {
+        next.Normalize();
+        string? error;
+        try
+        {
+            ApplyRuntimeSettings(next);
+            error = CommitSettings(next);
+        }
+        catch (Exception ex) { error = "无法应用设置 " + ex.Message; Log.Warn(error); }
+        if (error != null)
+        {
+            ApplyRuntimeSettings(_committedSettings);
+            _settingsForm?.UpdateSettings(_settings);
+            MessageBox.Show(error, "任务栏歌词 Lite", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>Persist only the confirmed settings; auto-start never changes during preview.</summary>
+    private string? CommitSettings(AppSettings next)
+    {
+        next.Normalize();
+        var previous = _committedSettings;
+        var autoStartChanged = !_demoMode && !AppPaths.IsIsolated && previous.AutoStart != next.AutoStart;
+        if (autoStartChanged && !AutoStart.TryApply(next.AutoStart, out var startupError))
+            return startupError ?? "无法更新开机自启";
+
+        if (!SettingsStore.TrySave(next, out var error))
+        {
+            if (autoStartChanged && !AutoStart.TryApply(previous.AutoStart, out var restoreError))
+                return (error ?? "保存设置失败") + "\n" + (restoreError ?? "恢复开机自启失败");
+            return error ?? "保存设置失败";
+        }
+
+        _committedSettings = next.Clone();
+        UpdateMenuChecks();
+        return null;
+    }
+
+    private void ApplyRuntimeSettings(AppSettings next)
     {
         var previous = _settings;
         next.Normalize();
-        _settings = next;
-        SettingsStore.Save(_settings);
+        _settings = next.Clone();
         _watcher.Settings = _settings;
+        if (previous.AutoAvoid != _settings.AutoAvoid || previous.EffectiveAlignment != _settings.EffectiveAlignment)
+        {
+            _retryIncomplete = false;
+            RefreshLayout();
+        }
         _overlay.ApplySettings(_settings);
-
-        if (!_demoMode && previous.AutoStart != _settings.AutoStart)
-            AutoStart.Apply(_settings.AutoStart);
 
         UpdateMenuChecks();
 
         if (_hasTrack && _query != null)
         {
-            if (_doc != null)
+            if (_doc != null && !_demoMode)
             {
                 _displayLines = BuildDisplayLines(_query, _settings, _doc, out _infoMode);
             }
 
             _currentIndex = AnimHeaderIndex;
             _shownPrimary = _shownSecondary = "";
-            UpdateContentForPosition(_snapshot.PositionMs, animate: false);
+            if (_demoMode && _demoIndex >= 0 && _demoIndex < _displayLines.Count)
+            {
+                var demo = ResolveLine(_demoIndex);
+                SetShown(demo.Primary, demo.Secondary, animate: false);
+            }
+            else UpdateContentForPosition(_snapshot.PositionMs, animate: false);
         }
 
-        ApplyOverlayState();
+        RefreshForegroundVisibility();
     }
 
     // ---------------------------------------------------------------- 定时轮询
@@ -280,9 +394,7 @@ public sealed class TrayApp : ApplicationContext
                 return;
             }
 
-            _fullscreenHidden = _settings.HideWhenFullscreen &&
-                                TaskbarLayout.IsForegroundFullscreen(_layout.TaskbarHwnd);
-
+            // Foreground/fullscreen visibility is handled independently of the async media lookup.
             PlaybackSnapshot snap;
             try
             {
@@ -335,13 +447,21 @@ public sealed class TrayApp : ApplicationContext
 
     private void ApplyOverlayState()
     {
-        var show = _settings.ShowLyrics && _hasTrack && !_fullscreenHidden;
+        var show = _settings.ShowLyrics && _hasTrack && !_fullscreenHidden && (!AppPaths.IsIsolated || _allowIsolatedOverlay);
         _overlay.SetSuppressed(!show);
+    }
+
+    private void RefreshForegroundVisibility()
+    {
+        _fullscreenHidden = !_demoMode && _settings.HideWhenFullscreen &&
+                            TaskbarLayout.IsForegroundFullscreen(_layout.TaskbarHwnd);
+        ApplyOverlayState();
     }
 
     private void OnTopmostTick()
     {
-        // 覆盖层平时是从属窗口，系统会自动保持它在任务栏之上；这里负责重建/重新挂靠与兜底检查。
+        // Focus changes must not have to wait for an asynchronous SMTC poll to show/hide lyrics.
+        RefreshForegroundVisibility();
         _overlay.EnsureAboveTaskbar();
     }
 
@@ -360,13 +480,14 @@ public sealed class TrayApp : ApplicationContext
         try
         {
             _layoutTimer.Interval = IdleLayoutMs;
-            var layout = TaskbarLayout.Detect(_layout);
+            var layout = TaskbarLayout.Detect(_layout, _settings.EffectiveAlignment == TextAlignment.Center, _settings.AutoAvoid);
             _layoutSignals.Track(layout.TaskbarHwnd);
 
             // 只给同一栏的一次不完整 UIA 快照一个短重试；明确没有空间/已折叠则立即让位。
             if (!_retryIncomplete && layout.Incomplete && _layout.GapRect.HasValue &&
                 layout.TaskbarHwnd == _layout.TaskbarHwnd && layout.TaskbarRect == _layout.TaskbarRect &&
-                layout.Scale == _layout.Scale)
+                layout.MonitorRect == _layout.MonitorRect && layout.Scale == _layout.Scale &&
+                layout.PreferCenter == _layout.PreferCenter && layout.AutoAvoid == _layout.AutoAvoid)
             {
                 _retryIncomplete = true;
                 RequestLayoutRefresh();
@@ -375,12 +496,13 @@ public sealed class TrayApp : ApplicationContext
 
             _retryIncomplete = false;
             var changed = layout.TaskbarHwnd != _layout.TaskbarHwnd || layout.GapRect != _layout.GapRect ||
-                          layout.TaskbarRect != _layout.TaskbarRect || layout.Scale != _layout.Scale;
+                          layout.TaskbarRect != _layout.TaskbarRect || layout.MonitorRect != _layout.MonitorRect ||
+                          layout.Scale != _layout.Scale || layout.PreferCenter != _layout.PreferCenter || layout.AutoAvoid != _layout.AutoAvoid;
             _layout = layout;
+            ApplyLayoutToOverlay(); // also repairs a native window moved/resized by a display transition
             if (!changed) return;
 
-            ApplyLayoutToOverlay();
-            Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={layout.GapRect?.ToString() ?? "无"}（缩放 {layout.Scale:F2}，{layout.Source}）");
+            Log.Info($"[布局] 屏幕={layout.MonitorRect} 任务栏={layout.TaskbarRect} 空档={layout.GapRect?.ToString() ?? "无"}（缩放 {layout.Scale:F2}，{layout.Source}）");
             RequestLayoutRefresh(); // 变化后再取一次，覆盖 Explorer 动画的末尾
         }
         catch (Exception ex)
@@ -616,7 +738,6 @@ public sealed class TrayApp : ApplicationContext
         _currentIndex = AnimHeaderIndex;
         _demoIndex = -1;
         _demoNextTick = Environment.TickCount64;
-        _settings.ShowLyrics = true;
     }
 
     private void AdvanceDemo(long now)

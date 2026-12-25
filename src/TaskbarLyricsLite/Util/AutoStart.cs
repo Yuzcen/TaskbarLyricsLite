@@ -35,18 +35,26 @@ public static class AutoStart
 
     public static void Apply(bool enabled)
     {
+        if (!TryApply(enabled, out var error)) Log.Warn(error ?? "设置开机自启失败");
+    }
+
+    public static bool TryApply(bool enabled, out string? error)
+    {
+        error = null;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
-            if (key == null) return;
+            if (key == null) throw new IOException("无法打开启动项");
             if (enabled)
                 key.SetValue(ValueName, $"\"{ExecutablePath}\"", RegistryValueKind.String);
             else
                 key.DeleteValue(ValueName, throwOnMissingValue: false);
+            return true;
         }
         catch (Exception ex)
         {
-            Log.Warn("设置开机自启失败: " + ex.Message);
+            error = "设置开机自启失败: " + ex.Message;
+            return false;
         }
     }
 }

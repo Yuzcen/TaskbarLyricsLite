@@ -17,8 +17,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
-    <Version>1.0.1</Version>
-    <FileVersion>1.0.1.0</FileVersion>
+    <Version>1.0.2</Version>
+    <FileVersion>1.0.2.0</FileVersion>
     <Product>任务栏歌词 Lite</Product>
     <AssemblyTitle>任务栏歌词 Lite</AssemblyTitle>
     <Description>基于 SMTC 的轻量任务栏歌词工具，Taskbar-Lyrics 的衍生项目</Description>
@@ -30,10 +30,13 @@
 
   <ItemGroup>
     <PackageReference Include="Interop.UIAutomationClient" Version="10.16299.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="TaskbarLyricsLite.app.ico" />
+    <EmbeddedResource Include="UI\SettingsPage.html" LogicalName="TaskbarLyricsLite.SettingsPage.html" />
+    <InternalsVisibleTo Include="SettingsSessionChecks" />
   </ItemGroup>
 
 </Project>
