@@ -8,7 +8,10 @@ public sealed class TaskbarLayoutInfo
 {
     public IntPtr TaskbarHwnd { get; init; }
     public Rectangle TaskbarRect { get; init; }
+    public Rectangle MonitorRect { get; init; }
     public Rectangle? GapRect { get; init; }
+    internal bool PreferCenter { get; init; } = true;
+    internal bool AutoAvoid { get; init; } = true;
     public double Scale { get; init; } = 1.0;
     public string Source { get; init; } = "";
     internal bool Incomplete { get; init; }
@@ -22,9 +25,18 @@ public static class TaskbarLayout
     private static IUIAutomationCacheRequest? _cache;
     private static bool _uiaErrorLogged;
 
-    public static TaskbarLayoutInfo Detect() => Detect(null);
+    public static TaskbarLayoutInfo Detect() => Detect(null, true, true);
 
-    internal static TaskbarLayoutInfo Detect(TaskbarLayoutInfo? previous)
+    internal static TaskbarLayoutInfo Detect(TaskbarLayoutInfo? previous, bool preferCenter, bool autoAvoid)
+    {
+        // UI Automation returns physical pixels. Force the same coordinate space for Win32 screen
+        // geometry, even when reached through a callback or a diagnostic tool with a different context.
+        var original = Native.SetThreadDpiAwarenessContext(Native.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        try { return DetectPhysical(previous, preferCenter, autoAvoid); }
+        finally { if (original != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(original); }
+    }
+
+    private static TaskbarLayoutInfo DetectPhysical(TaskbarLayoutInfo? previous, bool preferCenter, bool autoAvoid)
     {
         var hwnd = Native.FindWindow("Shell_TrayWnd", null);
         if (hwnd == IntPtr.Zero || !Native.IsWindowVisible(hwnd) ||
@@ -32,19 +44,36 @@ public static class TaskbarLayout
         var bar = raw.ToRectangle();
         var dpi = Native.GetDpiForWindow(hwnd);
         var scale = (dpi == 0 ? 96 : dpi) / 96d;
+        var monitorRect = Rectangle.Empty;
         TaskbarLayoutInfo Result(string source, Rectangle? gap = null, bool incomplete = false) =>
-            new() { TaskbarHwnd = hwnd, TaskbarRect = bar, Scale = scale, GapRect = gap, Source = source, Incomplete = incomplete };
+            new() { TaskbarHwnd = hwnd, TaskbarRect = bar, MonitorRect = monitorRect, Scale = scale,
+                GapRect = gap, Source = source, Incomplete = incomplete, PreferCenter = preferCenter, AutoAvoid = autoAvoid };
 
         var monitor = Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST);
         var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
-        if (monitor == IntPtr.Zero || !Native.GetMonitorInfo(monitor, ref mi) ||
-            !TaskbarGap.IsExposed(bar, mi.rcMonitor.ToRectangle(), scale))
-            return Result("任务栏未展开");
-        bar = Rectangle.Intersect(bar, mi.rcMonitor.ToRectangle());
+        if (dpi == 0 || monitor == IntPtr.Zero || !Native.GetMonitorInfo(monitor, ref mi))
+            return Result("等待屏幕尺寸", incomplete: true);
+        monitorRect = mi.rcMonitor.ToRectangle();
+        if (!TaskbarGap.IsExposed(bar, monitorRect, scale)) return Result("任务栏未展开");
+        bar = Rectangle.Intersect(bar, monitorRect);
+        bool GeometryStable()
+        {
+            // Do not apply rectangles from before a resolution/DPI transition to the new screen.
+            var now = new Native.MONITORINFO { cbSize = mi.cbSize };
+            return Native.GetDpiForWindow(hwnd) == dpi && Native.GetWindowRect(hwnd, out var latest) &&
+                latest.ToRectangle() == raw.ToRectangle() && Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST) == monitor &&
+                Native.GetMonitorInfo(monitor, ref now) && now.rcMonitor.ToRectangle() == monitorRect;
+        }
 
         var minimum = (int)Math.Ceiling(140 * scale);
-        var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar &&
-            previous.Scale == scale ? previous.GapRect : null;
+        if (!autoAvoid)
+        {
+            var fixedCenter = TaskbarGap.Resolve(bar, null, minimum, null, scale, true, null, null, true, false);
+            return GeometryStable() ? Result(fixedCenter.Source, fixedCenter.Gap) : Result("等待屏幕尺寸");
+        }
+
+        var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar && previous.MonitorRect == monitorRect &&
+            previous.Scale == scale && previous.PreferCenter == preferCenter && previous.AutoAvoid == autoAvoid ? previous.GapRect : null;
         var tray = VisibleChildRect(hwnd, "TrayNotifyWnd", bar);
         List<Rectangle>? controls = null;
         try
@@ -58,8 +87,8 @@ public static class TaskbarLayout
 
         var modern = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
         var rebar = controls == null && !modern ? VisibleChildRect(hwnd, "ReBarWindow32", bar) : null;
-        var measured = TaskbarGap.Resolve(bar, controls, minimum, previousGap, scale, modern, rebar, tray);
-        return Result(measured.Source, measured.Gap, measured.Incomplete);
+        var measured = TaskbarGap.Resolve(bar, controls, minimum, previousGap, scale, modern, rebar, tray, preferCenter);
+        return GeometryStable() ? Result(measured.Source, measured.Gap, measured.Incomplete) : Result("等待屏幕尺寸");
     }
 
     private static Rectangle? VisibleChildRect(IntPtr parent, string className, Rectangle bar)
@@ -131,26 +160,38 @@ public static class TaskbarLayout
     }
 
     /// <summary>前台窗口是否在任务栏所在显示器上全屏（用于全屏时自动隐藏歌词）。</summary>
-    public static bool IsForegroundFullscreen(IntPtr taskbarHwnd)
+    public static bool IsForegroundFullscreen(IntPtr taskbarHwnd) => IsFullscreenWindow(Native.GetForegroundWindow(), taskbarHwnd);
+
+    internal static bool IsFullscreenWindow(IntPtr window, IntPtr taskbarHwnd)
     {
-        var fg = Native.GetForegroundWindow();
-        if (fg == IntPtr.Zero) return false;
-        if (taskbarHwnd != IntPtr.Zero && fg == taskbarHwnd) return false;
-
-        var className = Native.ClassNameOf(fg);
+        if (window == IntPtr.Zero || window == taskbarHwnd || !Native.IsWindowVisible(window) ||
+            Native.IsIconic(window)) return false;
+        var className = Native.ClassNameOf(window);
         if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
-        if (!Native.GetWindowRect(fg, out var fgRaw)) return false;
-        var r = fgRaw.ToRectangle();
-        if (r.Width <= 0 || r.Height <= 0) return false;
 
-        var anchor = taskbarHwnd != IntPtr.Zero ? taskbarHwnd : fg;
-        var monitor = Native.MonitorFromWindow(anchor, Native.MONITOR_DEFAULTTONEAREST);
-        var fgMonitor = Native.MonitorFromWindow(fg, Native.MONITOR_DEFAULTTONEAREST);
-        if (monitor == IntPtr.Zero || monitor != fgMonitor) return false;
+        // Ordinary maximized windows can cover rcMonitor by their *invisible* borders, or when
+        // auto-hide makes rcWork equal rcMonitor. A framed window is not a fullscreen presentation.
+        var style = WindowNative.GetWindowLongPtr(window, Native.GWL_STYLE).ToInt64();
+        if ((style & Native.WS_CAPTION) == Native.WS_CAPTION && (style & unchecked((uint)Native.WS_POPUP)) == 0) return false;
 
-        var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
-        if (!Native.GetMonitorInfo(monitor, ref info)) return false;
-        var m = info.rcMonitor;
-        return r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
+        var original = Native.SetThreadDpiAwarenessContext(Native.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        try
+        {
+            if (Native.DwmGetWindowAttribute(window, Native.DWMWA_EXTENDED_FRAME_BOUNDS,
+                    out var rect, Marshal.SizeOf<Native.RECT>()) != 0 ||
+                rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+            {
+                if (!Native.GetWindowRect(window, out rect)) return false;
+            }
+            var r = rect.ToRectangle();
+            if (r.Width <= 0 || r.Height <= 0) return false;
+            var monitor = Native.MonitorFromWindow(taskbarHwnd != IntPtr.Zero ? taskbarHwnd : window, Native.MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero || monitor != Native.MonitorFromWindow(window, Native.MONITOR_DEFAULTTONEAREST)) return false;
+            var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+            if (!Native.GetMonitorInfo(monitor, ref info)) return false;
+            var m = info.rcMonitor;
+            return r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
+        }
+        finally { if (original != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(original); }
     }
 }

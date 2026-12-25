@@ -29,12 +29,15 @@ public sealed class OverlayStyle : IDisposable
             family = new FontFamily("Microsoft YaHei UI");
         }
 
+        // Settings store points at 96 DPI. Convert to physical pixels once; a Point font
+        // with a pre-scaled size would be scaled again by a high-DPI Graphics surface.
+        const float pointToDip = 96f / 72f;
         var primaryFont = new Font(
-            family, settings.PrimarySize * scale,
-            settings.PrimaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+            family, settings.PrimarySize * pointToDip * scale,
+            settings.PrimaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         var secondaryFont = new Font(
-            family, settings.SecondarySize * scale,
-            settings.SecondaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+            family, settings.SecondarySize * pointToDip * scale,
+            settings.SecondaryBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
 
         return new OverlayStyle
         {
@@ -43,7 +46,7 @@ public sealed class OverlayStyle : IDisposable
             PrimaryColor = ColorUtil.Parse(settings.PrimaryColor, Color.White),
             SecondaryColor = ColorUtil.Parse(settings.SecondaryColor, Color.White),
             SecondaryOpacity = settings.SecondaryOpacity / 100.0,
-            Alignment = settings.Alignment,
+            Alignment = settings.EffectiveAlignment,
             Scale = scale,
         };
     }
@@ -88,6 +91,7 @@ public static class OverlayRenderer
     public static void Draw(Graphics g, float width, float height, OverlayStyle style, in OverlayFrame frame, bool preview = false)
     {
         var saved = g.Save();
+        g.PageUnit = GraphicsUnit.Pixel;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = preview ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.AntiAlias;

@@ -18,6 +18,7 @@ public sealed class OverlayWindow : IDisposable
 
     /// <summary>再次启动程序时，由第二个实例发消息请求打开设置窗口。</summary>
     public event Action? ShowSettingsRequested;
+    internal event Action? LayoutEnvironmentChanged;
 
     private IntPtr _hwnd;
     private readonly System.Windows.Forms.Timer _timer;
@@ -67,6 +68,15 @@ public sealed class OverlayWindow : IDisposable
                 // 宿主任务栏被销毁（例如 explorer 重启）时系统会连带销毁从属窗口，这里复位以便稍后重建
                 s_current?.OnWindowDestroyed();
                 return IntPtr.Zero;
+            case Native.WM_DPICHANGED:
+                // The suggested rectangle describes this popup, not the current taskbar gap.
+                // Let the measured taskbar layout recompute both the new coordinates and font size.
+                s_current?.LayoutEnvironmentChanged?.Invoke();
+                return IntPtr.Zero;
+            case Native.WM_DISPLAYCHANGE:
+            case Native.WM_SETTINGCHANGE:
+                s_current?.LayoutEnvironmentChanged?.Invoke();
+                break;
             case Native.WM_APP_SHOW_SETTINGS:
                 s_current?.ShowSettingsRequested?.Invoke();
                 return IntPtr.Zero;
@@ -161,7 +171,10 @@ public sealed class OverlayWindow : IDisposable
         if (scale <= 0) scale = 1f;
         var boundsChanged = _bounds != bounds;
         var scaleChanged = Math.Abs(_scale - scale) > 0.001f;
-        if (!boundsChanged && !scaleChanged && _hwnd != IntPtr.Zero) return;
+        if (!boundsChanged && !scaleChanged && _hwnd != IntPtr.Zero && _style != null &&
+            (ShouldShow ? _visible && Native.IsWindowVisible(_hwnd) &&
+                Native.GetWindowRect(_hwnd, out var current) && current.ToRectangle() == bounds
+                : !_visible && !Native.IsWindowVisible(_hwnd))) return;
 
         _bounds = bounds;
         _scale = scale;
@@ -230,9 +243,10 @@ public sealed class OverlayWindow : IDisposable
     public void ReassertTopmost()
     {
         if (_disposed || !_visible || _hwnd == IntPtr.Zero) return;
-        Native.SetWindowPos(
-            _hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
-            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+        const uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
+        Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, flags);
+        // HWND_TOP also orders an already-topmost window within its topmost band.
+        Native.SetWindowPos(_hwnd, Native.HWND_TOP, 0, 0, 0, 0, flags);
     }
 
     /// <summary>
@@ -266,27 +280,62 @@ public sealed class OverlayWindow : IDisposable
     /// 维持覆盖层与任务栏的关系：窗口若因任务栏宿主销毁被连带关闭则重建并重新挂靠；
     /// 任务栏真的压到覆盖层上方时再补一次置顶（兜底，不抢焦点、不影响开始菜单/托盘弹窗）。
     /// </summary>
-    public void EnsureAboveTaskbar()
+    public void EnsureAboveTaskbar() => EnsureAboveTaskbar(Native.GetForegroundWindow());
+
+    internal void EnsureAboveTaskbar(IntPtr foreground)
     {
         if (_disposed) return;
         if (_hwnd == IntPtr.Zero)
         {
             EnsureWindow();
             if (_hwnd == IntPtr.Zero) return;
-            ApplyVisibility();
         }
 
         AttachOwner();
-        if (!_visible) return;
-        var taskbar = _cachedTaskbar;
-        if (taskbar == IntPtr.Zero) return;
-
-        for (var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
+        // A native hide/owner transition does not modify our cached _visible flag.
+        // Reconcile actual visibility even if lyrics and layout haven't changed.
+        if (!ShouldShow)
         {
-            if (h != taskbar) continue;
+            if (_visible || Native.IsWindowVisible(_hwnd)) ApplyVisibility();
+            return;
+        }
+        if (!_visible || !Native.IsWindowVisible(_hwnd))
+        {
+            ApplyVisibility();
+            if (!_visible) return;
+        }
+
+        if ((WindowNative.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64() & Native.WS_EX_TOPMOST) == 0)
+        {
             ReassertTopmost();
             return;
         }
+
+        var taskbar = _cachedTaskbar;
+        // Protect real shell dropdowns/menus: only an overlapping foreground application
+        // (or the taskbar owner itself) can trigger a Z-order correction.
+        bool appOverlaps = foreground != IntPtr.Zero && foreground != _hwnd && foreground != taskbar &&
+            Native.IsWindowVisible(foreground) && !Native.IsIconic(foreground) &&
+            !IsShellPopup(foreground, taskbar) && Native.GetWindowRect(foreground, out var appRect) &&
+            appRect.ToRectangle().IntersectsWith(_bounds);
+        for (var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
+        {
+            if (h != taskbar && (!appOverlaps || h != foreground)) continue;
+            ReassertTopmost();
+            return;
+        }
+    }
+
+    private static bool IsShellPopup(IntPtr window, IntPtr taskbar)
+    {
+        var name = Native.ClassNameOf(window);
+        if (name is "#32768" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "TaskListThumbnailWnd" or
+            "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Windows.UI.Core.CoreWindow" or
+            "Xaml_WindowedPopupClass" or "Progman" or "WorkerW") return true;
+        if (taskbar == IntPtr.Zero) return false;
+        for (var owner = Native.GetWindow(window, 4 /* GW_OWNER */); owner != IntPtr.Zero; owner = Native.GetWindow(owner, 4))
+            if (owner == taskbar) return true;
+        return false;
     }
 
     private void ApplyVisibility()
@@ -302,10 +351,10 @@ public sealed class OverlayWindow : IDisposable
             Native.SetWindowPos(
                 _hwnd, Native.HWND_TOPMOST, _bounds.X, _bounds.Y, _bounds.Width, _bounds.Height,
                 Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW);
-            _visible = true;
-            RenderFrame();
+            _visible = Native.IsWindowVisible(_hwnd);
+            if (_visible) RenderFrame();
         }
-        else if (_visible)
+        else if (_visible || Native.IsWindowVisible(_hwnd))
         {
             Native.ShowWindow(_hwnd, Native.SW_HIDE);
             _visible = false;
@@ -324,7 +373,9 @@ public sealed class OverlayWindow : IDisposable
         _graphics?.Dispose();
         _bitmap?.Dispose();
         _bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        _bitmap.SetResolution(96f, 96f); // pixels map directly to the UpdateLayeredWindow DIB
         _graphics = Graphics.FromImage(_bitmap);
+        _graphics.PageUnit = GraphicsUnit.Pixel;
         _graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
         _graphics.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
         EnsureDib(width, height);

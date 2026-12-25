@@ -65,6 +65,7 @@ public sealed class TrayApp : ApplicationContext
         _watcher.Settings = _settings;
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
+        _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
         _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh);
 
         if (!_demoMode) AutoStart.Apply(_settings.AutoStart);
@@ -85,6 +86,7 @@ public sealed class TrayApp : ApplicationContext
         // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
         _foregroundHookProc = (_, _, _, _, _, _, _) =>
         {
+            RefreshForegroundVisibility();
             _overlay.EnsureAboveTaskbar();
             RequestLayoutRefresh();
         };
@@ -240,6 +242,11 @@ public sealed class TrayApp : ApplicationContext
         _settings = next;
         SettingsStore.Save(_settings);
         _watcher.Settings = _settings;
+        if (previous.AutoAvoid != _settings.AutoAvoid || previous.EffectiveAlignment != _settings.EffectiveAlignment)
+        {
+            _retryIncomplete = false;
+            RefreshLayout();
+        }
         _overlay.ApplySettings(_settings);
 
         if (!_demoMode && previous.AutoStart != _settings.AutoStart)
@@ -280,9 +287,7 @@ public sealed class TrayApp : ApplicationContext
                 return;
             }
 
-            _fullscreenHidden = _settings.HideWhenFullscreen &&
-                                TaskbarLayout.IsForegroundFullscreen(_layout.TaskbarHwnd);
-
+            // Foreground/fullscreen visibility is handled independently of the async media lookup.
             PlaybackSnapshot snap;
             try
             {
@@ -339,9 +344,17 @@ public sealed class TrayApp : ApplicationContext
         _overlay.SetSuppressed(!show);
     }
 
+    private void RefreshForegroundVisibility()
+    {
+        _fullscreenHidden = !_demoMode && _settings.HideWhenFullscreen &&
+                            TaskbarLayout.IsForegroundFullscreen(_layout.TaskbarHwnd);
+        ApplyOverlayState();
+    }
+
     private void OnTopmostTick()
     {
-        // 覆盖层平时是从属窗口，系统会自动保持它在任务栏之上；这里负责重建/重新挂靠与兜底检查。
+        // Focus changes must not have to wait for an asynchronous SMTC poll to show/hide lyrics.
+        RefreshForegroundVisibility();
         _overlay.EnsureAboveTaskbar();
     }
 
@@ -360,13 +373,14 @@ public sealed class TrayApp : ApplicationContext
         try
         {
             _layoutTimer.Interval = IdleLayoutMs;
-            var layout = TaskbarLayout.Detect(_layout);
+            var layout = TaskbarLayout.Detect(_layout, _settings.EffectiveAlignment == TextAlignment.Center, _settings.AutoAvoid);
             _layoutSignals.Track(layout.TaskbarHwnd);
 
             // 只给同一栏的一次不完整 UIA 快照一个短重试；明确没有空间/已折叠则立即让位。
             if (!_retryIncomplete && layout.Incomplete && _layout.GapRect.HasValue &&
                 layout.TaskbarHwnd == _layout.TaskbarHwnd && layout.TaskbarRect == _layout.TaskbarRect &&
-                layout.Scale == _layout.Scale)
+                layout.MonitorRect == _layout.MonitorRect && layout.Scale == _layout.Scale &&
+                layout.PreferCenter == _layout.PreferCenter && layout.AutoAvoid == _layout.AutoAvoid)
             {
                 _retryIncomplete = true;
                 RequestLayoutRefresh();
@@ -375,12 +389,13 @@ public sealed class TrayApp : ApplicationContext
 
             _retryIncomplete = false;
             var changed = layout.TaskbarHwnd != _layout.TaskbarHwnd || layout.GapRect != _layout.GapRect ||
-                          layout.TaskbarRect != _layout.TaskbarRect || layout.Scale != _layout.Scale;
+                          layout.TaskbarRect != _layout.TaskbarRect || layout.MonitorRect != _layout.MonitorRect ||
+                          layout.Scale != _layout.Scale || layout.PreferCenter != _layout.PreferCenter || layout.AutoAvoid != _layout.AutoAvoid;
             _layout = layout;
+            ApplyLayoutToOverlay(); // also repairs a native window moved/resized by a display transition
             if (!changed) return;
 
-            ApplyLayoutToOverlay();
-            Log.Info($"[布局] 任务栏={layout.TaskbarRect} 空档={layout.GapRect?.ToString() ?? "无"}（缩放 {layout.Scale:F2}，{layout.Source}）");
+            Log.Info($"[布局] 屏幕={layout.MonitorRect} 任务栏={layout.TaskbarRect} 空档={layout.GapRect?.ToString() ?? "无"}（缩放 {layout.Scale:F2}，{layout.Source}）");
             RequestLayoutRefresh(); // 变化后再取一次，覆盖 Explorer 动画的末尾
         }
         catch (Exception ex)

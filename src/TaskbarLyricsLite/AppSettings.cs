@@ -27,6 +27,7 @@ public sealed class AppSettings
     public bool IncludeOtherPlayers { get; set; } = false;
     public bool ShowTitleCard { get; set; } = true;
     public bool Animate { get; set; } = true;
+    public bool AutoAvoid { get; set; } = true;
     public SecondaryMode Secondary { get; set; } = SecondaryMode.TranslationThenNext;
 
     // 字体与颜色
@@ -39,6 +40,8 @@ public sealed class AppSettings
     public string SecondaryColor { get; set; } = "#FFFFFF";
     public int SecondaryOpacity { get; set; } = 72;
     public TextAlignment Alignment { get; set; } = TextAlignment.Center;
+    [JsonIgnore]
+    public TextAlignment EffectiveAlignment => AutoAvoid ? Alignment : TextAlignment.Center;
 
     // 同步与行为
     public int LyricOffsetMs { get; set; }

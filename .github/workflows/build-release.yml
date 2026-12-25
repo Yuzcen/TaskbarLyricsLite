@@ -36,6 +36,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Test automatic taskbar alignment
         run: dotnet run --project tests/TaskbarLayoutChecks -c Release
+      - name: Test Windows settings, DPI and rendered centering
+        run: dotnet run --project tests/TaskbarWindowsChecks -c Release
       - name: Build developer tools
         shell: pwsh
         run: |

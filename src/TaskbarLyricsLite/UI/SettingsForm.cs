@@ -23,6 +23,7 @@ public sealed class SettingsForm : Form
     private readonly ToggleSwitch _tglOther = new();
     private readonly ToggleSwitch _tglTitle = new();
     private readonly ToggleSwitch _tglAnim = new();
+    private readonly ToggleSwitch _tglAvoid = new();
     private readonly ToggleSwitch _tglBoldP = new();
     private readonly ToggleSwitch _tglBoldS = new();
     private readonly ToggleSwitch _tglAutoStart = new();
@@ -63,7 +64,8 @@ public sealed class SettingsForm : Form
         Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96f, 96f);
-        ClientSize = new Size(520, 760);
+        ClientSize = new Size(520, 790);
+        AutoScroll = true;
         DoubleBuffered = true;
 
         try
@@ -97,7 +99,7 @@ public sealed class SettingsForm : Form
             Controls.Add(cmb);
         }
 
-        foreach (var tgl in new[] { _tglOther, _tglTitle, _tglAnim, _tglBoldP, _tglBoldS, _tglAutoStart, _tglFullscreen })
+        foreach (var tgl in new[] { _tglOther, _tglTitle, _tglAnim, _tglAvoid, _tglBoldP, _tglBoldS, _tglAutoStart, _tglFullscreen })
         {
             tgl.Size = new Size(44, 24);
             Controls.Add(tgl);
@@ -159,6 +161,36 @@ public sealed class SettingsForm : Form
         }
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        FitToWorkingArea();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && IsHandleCreated) BeginInvoke(FitToWorkingArea);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (IsHandleCreated) BeginInvoke(FitToWorkingArea);
+    }
+
+    private void FitToWorkingArea()
+    {
+        // A 790-DIP form may be taller than a 1080p screen at 150–200% scaling.
+        // Keep all rows reachable by scrolling instead of placing settings below the screen.
+        var work = Screen.FromControl(this).WorkingArea;
+        var scale = DeviceDpi / 96f;
+        var ideal = SizeFromClientSize(new Size((int)Math.Ceiling(520 * scale), (int)Math.Ceiling(790 * scale)));
+        var size = new Size(Math.Min(ideal.Width, work.Width), Math.Min(ideal.Height, work.Height));
+        SetBounds(Math.Clamp(Left, work.Left, work.Right - size.Width),
+            Math.Clamp(Top, work.Top, work.Bottom - size.Height), size.Width, size.Height);
+    }
+
     private void BuildLayout()
     {
         var y = 112;
@@ -178,7 +210,8 @@ public sealed class SettingsForm : Form
         y = AddRow("主歌词颜色", _btnColorP, y, "点击选择颜色。");
         y = AddRow("次行颜色", _btnColorS, y, "点击选择颜色。");
         y = AddRow("次行透明度", _numOpacity, y, "0 为完全透明，100 为完全不透明（%）。");
-        y = AddRow("对齐方式", _cmbAlign, y, "歌词在任务栏空档区域内的水平对齐方式。");
+        y = AddRow("对齐方式", _cmbAlign, y, "居中优先使用任务栏物理中线；左右对齐则按安全空档边缘排列。");
+        y = AddRow("自动避让", _tglAvoid, y, "开启：避免覆盖任务栏图标，中心被占用时移至安全空档。关闭：固定于任务栏中线，可能遮住图标，但不拦截点击。");
 
         y += 12;
         y = AddSection("同步与行为", y);
@@ -298,13 +331,15 @@ public sealed class SettingsForm : Form
             _tglOther.Checked = s.IncludeOtherPlayers;
             _tglTitle.Checked = s.ShowTitleCard;
             _tglAnim.Checked = s.Animate;
+            _tglAvoid.Checked = s.AutoAvoid;
             _tglBoldP.Checked = s.PrimaryBold;
             _tglBoldS.Checked = s.SecondaryBold;
             _tglAutoStart.Checked = s.AutoStart;
             _tglFullscreen.Checked = s.HideWhenFullscreen;
 
             _cmbSecondary.SelectedIndex = (int)s.Secondary;
-            _cmbAlign.SelectedIndex = (int)s.Alignment;
+            _cmbAlign.SelectedIndex = (int)s.EffectiveAlignment;
+            _cmbAlign.Enabled = s.AutoAvoid;
             EnsureFontChoice(s.FontFamily);
             _cmbFont.SelectedItem = s.FontFamily;
 
@@ -342,12 +377,22 @@ public sealed class SettingsForm : Form
         s.IncludeOtherPlayers = _tglOther.Checked;
         s.ShowTitleCard = _tglTitle.Checked;
         s.Animate = _tglAnim.Checked;
+        s.AutoAvoid = _tglAvoid.Checked;
         s.PrimaryBold = _tglBoldP.Checked;
         s.SecondaryBold = _tglBoldS.Checked;
         s.AutoStart = _tglAutoStart.Checked;
         s.HideWhenFullscreen = _tglFullscreen.Checked;
         s.Secondary = (SecondaryMode)Math.Clamp(_cmbSecondary.SelectedIndex, 0, 3);
-        s.Alignment = (TextAlignment)Math.Clamp(_cmbAlign.SelectedIndex, 0, 2);
+        // Restore the user's previous alignment when toggling avoidance back on.
+        if (s.AutoAvoid && _settings.AutoAvoid)
+            s.Alignment = (TextAlignment)Math.Clamp(_cmbAlign.SelectedIndex, 0, 2);
+        _suppress = true;
+        try
+        {
+            _cmbAlign.SelectedIndex = (int)s.EffectiveAlignment;
+            _cmbAlign.Enabled = s.AutoAvoid;
+        }
+        finally { _suppress = false; }
         s.FontFamily = _cmbFont.SelectedItem as string ?? "Microsoft YaHei UI";
         s.PrimarySize = (float)_numSizeP.Value;
         s.SecondarySize = (float)_numSizeS.Value;
