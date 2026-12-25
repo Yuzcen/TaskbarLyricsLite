@@ -17,8 +17,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
-    <Version>1.0.3</Version>
-    <FileVersion>1.0.3.0</FileVersion>
+    <Version>1.0.2</Version>
+    <FileVersion>1.0.2.0</FileVersion>
     <Product>任务栏歌词 Lite</Product>
     <AssemblyTitle>任务栏歌词 Lite</AssemblyTitle>
     <Description>基于 SMTC 的轻量任务栏歌词工具，Taskbar-Lyrics 的衍生项目</Description>
