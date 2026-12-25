@@ -1,8 +1,8 @@
 # 任务栏歌词 Lite（Taskbar Lyrics Lite）
 
-一个简单、轻量的 Windows 任务栏文字歌词工具，衍生自 [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)。
+一个简单、轻量的 Windows 任务栏文字歌词工具，受 [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics) 启发，由本项目独立实现。
 
-原项目基于 BetterNCM 注入网易云音乐，随着 BetterNCM 停更、新版网易云不再兼容，已经无法使用。本项目保留了它「任务栏空档处显示双行文字歌词」的核心形态，但用 C# / .NET 10 LTS 原生重写，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
+不同于原项目基于 BetterNCM 的实现，本项目使用 C# / .NET 10 LTS 独立实现「任务栏空档处显示双行文字歌词」，只通过 Windows 系统自带的 **SMTC（System Media Transport Controls）** 读取播放信息，不注入任何播放器、不依赖 BetterNCM、也不要求特定版本的网易云音乐。
 
 ![任务栏效果](docs/taskbar.png)
 
@@ -88,12 +88,16 @@ src/TaskbarLyricsLite/bin/Debug/net10.0-windows10.0.19041.0/win-x64/TaskbarLyric
 dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
+
+# 附带项目许可证及实际打包依赖的第三方通知
+Copy-Item LICENSE dist/LICENSE
+pwsh -File scripts/Write-ThirdPartyNotices.ps1 -Executable dist/TaskbarLyricsLite.exe -OutputPath dist/THIRD-PARTY-NOTICES.txt
 ```
 
 ### 自动构建与发布
 
 - 推送到 `main` 或向 `main` 提交 PR 时，GitHub Actions 自动构建 Windows x64 自包含版本；在 Actions 的 Artifacts 中下载构建结果。
-- 发布新版本时，先更新项目文件中的 Version / FileVersion，再将对应的 `v<版本号>` 标签推送到 main 的提交上；构建通过后自动创建 GitHub Release，附带 EXE、SHA-256 校验文件与许可证。
+- 发布新版本时，先更新项目文件中的 Version / FileVersion，再将对应的 `v<版本号>` 标签推送到 main 的提交上；构建通过后自动创建 GitHub Release，附带 EXE、SHA-256 校验文件、本项目 LICENSE 及与实际打包依赖版本对应的 THIRD-PARTY-NOTICES.txt。
 
 ### 目录结构
 
@@ -137,9 +141,11 @@ tools/
 
 ## 致谢
 
-- [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)（MIT，© 2025 沫烬染）：本项目是它的衍生项目，借鉴了「在任务栏空档渲染双行文字歌词」的产品形态与用 UI Automation 定位任务栏区域的思路。项目内的窗口、渲染、歌词、设置等代码均为重新编写的 C# 实现，未复用原项目源码。
+- [mo-jinran/Taskbar-Lyrics](https://github.com/mo-jinran/Taskbar-Lyrics)（作者：沫烬染，MIT）：感谢原项目带来的灵感。本项目借鉴「在任务栏空档渲染双行文字歌词」的产品形态及用 UI Automation 定位任务栏区域的思路，窗口、渲染、歌词、设置等均为独立实现，未复用原项目源码或资源。
 - 歌词接口来自网易云音乐、QQ 音乐与 [LRCLIB](https://lrclib.net)，版权归各平台与权利人所有。
 
 ## 许可
 
-[MIT](LICENSE)
+本项目独立实现的代码与文档采用 [MIT](LICENSE) 许可证。
+
+自包含便携程序中的 .NET 运行时、Windows SDK、WebView2 SDK、UI Automation Interop 等第三方组件仍适用各自的版权、许可与使用及再分发条件，不由本项目 MIT 许可证重新授权。详情见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)；构建和正式发版时自动根据实际程序内的组件版本生成对应通知，使用及再分发须遵守这些第三方条款。

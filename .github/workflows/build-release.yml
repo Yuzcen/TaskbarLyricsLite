@@ -62,6 +62,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  TaskbarLyricsLite.exe" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
           Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE
+          & ./scripts/Write-ThirdPartyNotices.ps1 -Executable dist/TaskbarLyricsLite.exe -OutputPath dist/THIRD-PARTY-NOTICES.txt
       - name: Smoke test portable demo
         shell: pwsh
         run: |
@@ -98,6 +99,7 @@ jobs:
             dist/TaskbarLyricsLite.exe
             dist/SHA256SUMS.txt
             dist/LICENSE
+            dist/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 
   release:
@@ -130,7 +132,7 @@ jobs:
           - 下载 TaskbarLyricsLite.exe，双击运行。
           - 目标 Windows API 版本为 19041；推荐仍受支持的 Windows 11 或兼容的 Windows 10 LTSC。
           - SHA256SUMS.txt 用于校验程序完整性。
-          - LICENSE 为 MIT 许可证。
+          - LICENSE 为本项目 MIT 许可证；THIRD-PARTY-NOTICES.txt 为随程序分发的第三方组件版权、许可证和通知。
           '@
-          gh release create $tag dist/TaskbarLyricsLite.exe dist/SHA256SUMS.txt dist/LICENSE --verify-tag --title "TaskbarLyricsLite $tag" --notes $notes --generate-notes
+          gh release create $tag dist/TaskbarLyricsLite.exe dist/SHA256SUMS.txt dist/LICENSE dist/THIRD-PARTY-NOTICES.txt --verify-tag --title "TaskbarLyricsLite $tag" --notes $notes --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
