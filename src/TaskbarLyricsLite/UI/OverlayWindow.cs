@@ -288,12 +288,24 @@ public sealed class OverlayWindow : IDisposable
             Native.IsWindowVisible(foreground) && !Native.IsIconic(foreground) &&
             Native.GetWindowRect(foreground, out var appRect) &&
             appRect.ToRectangle().IntersectsWith(_bounds);
+        if (IsBelow(taskbar, appOverlaps ? foreground : IntPtr.Zero)) ReassertTopmost();
+    }
+
+    // Explorer 可能在前台通知之后才抬高任务栏。只修正实际遮挡，避免与其它置顶程序争抢层级。
+    internal void OnDesktopReordered(IntPtr foreground)
+    {
+        var taskbar = _cachedTaskbar;
+        if (_disposed || !_visible || !ShouldShow || taskbar == IntPtr.Zero) return;
+        if (!IsBelow(taskbar, IntPtr.Zero)) return;
+        if (foreground != IntPtr.Zero && foreground != taskbar && IsShellPopup(foreground, taskbar)) return;
+        ReassertTopmost();
+    }
+
+    private bool IsBelow(IntPtr taskbar, IntPtr app)
+    {
         for (var h = Native.GetWindow(_hwnd, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
-        {
-            if (h != taskbar && (!appOverlaps || h != foreground)) continue;
-            ReassertTopmost();
-            return;
-        }
+            if (h == taskbar || h == app) return true;
+        return false;
     }
 
     private static bool IsShellPopup(IntPtr window, IntPtr taskbar)

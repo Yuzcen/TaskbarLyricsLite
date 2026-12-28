@@ -76,7 +76,8 @@ public sealed class TrayApp : ApplicationContext
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
         _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
-        _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh);
+        _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh,
+            () => _overlay.OnDesktopReordered(Native.GetForegroundWindow()));
 
         if (!_demoMode && !AppPaths.IsIsolated) AutoStart.Apply(_settings.AutoStart);
 

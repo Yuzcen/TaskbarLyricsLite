@@ -262,11 +262,25 @@ internal static class Program
                     }
                     IntPtr Window(uint style, Rectangle r, IntPtr owner=default) =>
                         CreateWindowEx(8,"STATIC","layout-check window",style,r.X,r.Y,r.Width,r.Height,owner,0,0,0);
-                    SetWindowPos(a,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x40);
-                    SetActiveWindow(a);
-                    Check(!Above(a),"independent fake taskbar can cover the overlay");
-                    Guard(a);
-                    Check(Above(a) && GetWindow(hwnd,4)==0,"guard raises the overlay without attaching to the shell");
+                    var desktop = Native.GetDesktopWindow();
+                    var foreground = a;
+                    using var signals = new TaskbarLayoutSignals(
+                        () => throw new InvalidOperationException("reordering must not schedule UIA"),
+                        () => overlay.OnDesktopReordered(foreground));
+                    for (var k = 0; k < 8; k++)
+                    {
+                        // Foreground notification arrives before Explorer actually promotes its taskbar.
+                        Guard(a);
+                        SetWindowPos(a,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x40);
+                        SetActiveWindow(a);
+                        Check(!Above(a),"late taskbar promotion covers the independent overlay");
+                        signals.OnReorder(a,Native.OBJID_CLIENT);
+                        signals.OnReorder(desktop,0);
+                        Check(!Above(a),"ignore non-desktop and unrelated accessibility events");
+                        signals.OnReorder(desktop,Native.OBJID_CLIENT);
+                        Check(Above(a) && GetWindow(hwnd,4)==0 && IsWindowVisible(hwnd) && Bounds()==testGap,
+                            "desktop reorder restores lyrics without a timer, activation or owner");
+                    }
                     ShowWindow(a,0);
                     var normal = Window(0x10CF0000,monitor);
                     var full = Window(0x90000000,monitor);
@@ -284,6 +298,7 @@ internal static class Program
                         Check(!IsFull(small),"small popup is not fullscreen");
                         overlay.SetSuppressed(IsFull(full));
                         Guard(full);
+                        signals.OnReorder(desktop,Native.OBJID_CLIENT);
                         Check(!IsWindowVisible(hwnd),"genuine fullscreen suppression stays hidden");
                         overlay.SetSuppressed(IsFull(normal));
                         Guard(normal);
@@ -305,8 +320,12 @@ internal static class Program
                             Guard(normal);
                             Check(IsWindowVisible(hwnd),"guard restores externally hidden window across repeated activation");
                         }
+                        foreground = shellPopup;
+                        SetWindowPos(a,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x40);
                         SetWindowPos(shellPopup,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x50);
                         Check(!Above(shellPopup),"shell-owned popup can be above overlay");
+                        signals.OnReorder(desktop,Native.OBJID_CLIENT);
+                        Check(!Above(shellPopup),"reorder does not raise through a shell popup");
                         Guard(shellPopup);
                         Check(!Above(shellPopup),"guard does not raise lyrics through shell-owned popup");
                     }
