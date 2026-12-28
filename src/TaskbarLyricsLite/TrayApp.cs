@@ -38,7 +38,9 @@ public sealed class TrayApp : ApplicationContext
     private bool _runtimeFailed;
 
     private TaskbarLayoutInfo _layout = new();
-    private bool _layoutBusy, _retryIncomplete;
+    private readonly TaskbarProbe _probe = new();
+    private bool _retryIncomplete;
+    private int _layoutGeneration;
     private PlaybackSnapshot _snapshot = new();
     private long _emptySinceTick;
     private string _trackKey = "";
@@ -84,12 +86,12 @@ public sealed class TrayApp : ApplicationContext
         if (_demoMode) SetupDemo();
 
         _pollTimer.Tick += async (_, _) => await PollTickAsync();
-        _layoutTimer.Tick += (_, _) => RefreshLayout();
+        _layoutTimer.Tick += async (_, _) => await RefreshLayoutAsync();
         _zTimer.Tick += (_, _) => OnTopmostTick();
         _pollTimer.Start();
         _layoutTimer.Start();
         _zTimer.Start();
-        RefreshLayout(); // 把刚创建的托盘图标也算进去
+        RequestLayoutRefresh(); // 在 WinForms 消息循环启动后再异步测量
 
         // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
         _foregroundHookProc = (_, _, _, _, _, _, _) =>
@@ -266,6 +268,7 @@ public sealed class TrayApp : ApplicationContext
         }
         _pollTimer.Stop();
         _layoutTimer.Stop();
+        _layoutGeneration++;
         _layoutSignals.Dispose();
         _zTimer.Stop();
         if (_foregroundHook != IntPtr.Zero)
@@ -347,10 +350,14 @@ public sealed class TrayApp : ApplicationContext
         next.Normalize();
         _settings = next.Clone();
         _watcher.Settings = _settings;
-        if (previous.AutoAvoid != _settings.AutoAvoid || previous.EffectiveAlignment != _settings.EffectiveAlignment)
+        if (previous.ShowLyrics != _settings.ShowLyrics || previous.AutoAvoid != _settings.AutoAvoid ||
+            previous.EffectiveAlignment != _settings.EffectiveAlignment)
         {
             _retryIncomplete = false;
-            RefreshLayout();
+            _layoutGeneration++;
+            _layout = new();
+            ApplyLayoutToOverlay();
+            RequestLayoutRefresh();
         }
         _overlay.ApplySettings(_settings);
 
@@ -460,6 +467,13 @@ public sealed class TrayApp : ApplicationContext
 
     private void OnTopmostTick()
     {
+        if (_layout.TaskbarHwnd != IntPtr.Zero && !Native.IsWindow(_layout.TaskbarHwnd))
+        {
+            _layoutGeneration++;
+            _layout = new();
+            ApplyLayoutToOverlay();
+            RequestLayoutRefresh();
+        }
         // Focus changes must not have to wait for an asynchronous SMTC poll to show/hide lyrics.
         RefreshForegroundVisibility();
         _overlay.EnsureAboveTaskbar();
@@ -473,14 +487,31 @@ public sealed class TrayApp : ApplicationContext
         if (_layoutTimer.Enabled && _layoutTimer.Interval != FastLayoutMs) _layoutTimer.Interval = FastLayoutMs;
     }
 
-    private void RefreshLayout()
+    private async Task RefreshLayoutAsync()
     {
-        if (_layoutBusy) return;
-        _layoutBusy = true;
+        var generation = _layoutGeneration;
         try
         {
             _layoutTimer.Interval = IdleLayoutMs;
-            var layout = TaskbarLayout.Detect(_layout, _settings.EffectiveAlignment == TextAlignment.Center, _settings.AutoAvoid);
+            if (!_settings.ShowLyrics)
+            {
+                _layoutSignals.Track(IntPtr.Zero);
+                return;
+            }
+            var previous = _layout;
+            var center = _settings.EffectiveAlignment == TextAlignment.Center;
+            // 固定居中只读取 Win32 几何信息，即使先前的 UIA 调用未返回也能切换。
+            var layout = _settings.AutoAvoid
+                ? await _probe.MeasureAsync(() => TaskbarLayout.Detect(previous, center, true))
+                : TaskbarLayout.Detect(previous, center, false);
+            if (generation != _layoutGeneration || layout == null) return;
+            if (layout.TaskbarHwnd != Native.FindWindow("Shell_TrayWnd", null))
+            {
+                _layout = new();
+                ApplyLayoutToOverlay();
+                RequestLayoutRefresh();
+                return;
+            }
             _layoutSignals.Track(layout.TaskbarHwnd);
 
             // 只给同一栏的一次不完整 UIA 快照一个短重试；明确没有空间/已折叠则立即让位。
@@ -507,6 +538,7 @@ public sealed class TrayApp : ApplicationContext
         }
         catch (Exception ex)
         {
+            if (generation != _layoutGeneration) return;
             LogPollError("任务栏布局探测失败: " + ex.Message);
             if (_layout.GapRect.HasValue)
             {
@@ -515,7 +547,6 @@ public sealed class TrayApp : ApplicationContext
                 RequestLayoutRefresh();
             }
         }
-        finally { _layoutBusy = false; }
     }
 
     private void ApplyLayoutToOverlay() => _overlay.SetLayout(_layout);

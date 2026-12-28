@@ -20,11 +20,42 @@ internal static class Program
     private static int Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        CheckProbeAsync().GetAwaiter().GetResult();
         CheckSettings();
         CheckRenderer();
         if (args.Contains("--isolated-desktop")) CheckNative();
         Console.WriteLine($"PASS: {_checks} Windows settings, renderer{(args.Contains("--isolated-desktop") ? ", taskbar and native popup" : "")} checks.");
         return 0;
+    }
+
+    private static async Task CheckProbeAsync()
+    {
+        var probe = new TaskbarProbe();
+        using var started = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var finished = new ManualResetEventSlim();
+        var calls = 0;
+        var apartment = ApartmentState.Unknown;
+        TaskbarLayoutInfo Stall()
+        {
+            Interlocked.Increment(ref calls);
+            apartment = Thread.CurrentThread.GetApartmentState();
+            started.Set();
+            resume.Wait(TimeSpan.FromSeconds(3));
+            finished.Set();
+            return new();
+        }
+        var pending = probe.MeasureAsync(Stall, 250);
+        try
+        {
+            Check(started.Wait(1000) && apartment == ApartmentState.MTA, "UIA runs on a background MTA");
+            Check(!pending.IsCompleted && await probe.MeasureAsync(Stall) == null, "coalesce while waiting for Explorer");
+            try { await pending; throw new InvalidOperationException("stalled probe did not time out"); }
+            catch (TimeoutException) { }
+            Check(!finished.IsSet && await probe.MeasureAsync(Stall) == null && calls == 1, "no overlapping probes after timeout");
+        }
+        finally { resume.Set(); }
+        Check(finished.Wait(1000) && await probe.MeasureAsync(Stall) == null, "discard late snapshot during backoff");
     }
 
     private static void CheckSettings()
@@ -131,7 +162,7 @@ internal static class Program
     private static void CheckNative()
     {
         // Read real taskbar geometry only, never manipulate settings, windows, or media on the user's desktop.
-        var real = TaskbarLayout.Detect();
+        var real = Task.Run(TaskbarLayout.Detect).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         Check(real.TaskbarHwnd != IntPtr.Zero && real.TaskbarRect.Width > 0, "actual primary taskbar exists");
         var detect = typeof(TaskbarLayout).GetMethod("Detect", BindingFlags.Static | BindingFlags.NonPublic)!;
         TaskbarLayoutInfo Fixed() => (TaskbarLayoutInfo)detect.Invoke(null, new object?[]{null,true,false})!;
@@ -205,7 +236,8 @@ internal static class Program
                         Apply(row,gap,scale,a);
                         Check(Bounds()==gap, "same measurement repairs drifted native position");
                         Apply(row,gap,scale,b);
-                        Check(GetWindow(hwnd,4)==b, "same geometry rebinding to new taskbar owner");
+                        overlay.EnsureAboveTaskbar();
+                        Check(GetWindow(hwnd,4)==0, "changing the taskbar never attaches its input queue via ownership");
                         SendMessage(hwnd,0x007E,0,0);
                         SendMessage(hwnd,0x02E0,new IntPtr(dpi|(dpi<<16)),0);
                         SendMessage(hwnd,0x001A,0,0);
@@ -230,6 +262,12 @@ internal static class Program
                     }
                     IntPtr Window(uint style, Rectangle r, IntPtr owner=default) =>
                         CreateWindowEx(8,"STATIC","layout-check window",style,r.X,r.Y,r.Width,r.Height,owner,0,0,0);
+                    SetWindowPos(a,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x40);
+                    SetActiveWindow(a);
+                    Check(!Above(a),"independent fake taskbar can cover the overlay");
+                    Guard(a);
+                    Check(Above(a) && GetWindow(hwnd,4)==0,"guard raises the overlay without attaching to the shell");
+                    ShowWindow(a,0);
                     var normal = Window(0x10CF0000,monitor);
                     var full = Window(0x90000000,monitor);
                     var small = Window(0x90000000,new Rectangle(monitor.X+50,monitor.Y+50,400,250));

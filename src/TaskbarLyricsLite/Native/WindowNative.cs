@@ -5,7 +5,6 @@ namespace TaskbarLyricsLite;
 internal static class WindowNative
 {
     public const int GWLP_USERDATA = -21;
-    public const int GWLP_HWNDPARENT = -8;
     public const uint WM_DESTROY = 0x0002;
     public const uint WM_NCCREATE = 0x0081;
     public const uint WM_ERASEBKGND = 0x0014;
@@ -47,9 +46,6 @@ internal static class WindowNative
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandle(string? moduleName);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
-    public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);

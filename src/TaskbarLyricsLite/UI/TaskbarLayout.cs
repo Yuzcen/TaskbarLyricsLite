@@ -78,11 +78,16 @@ public static class TaskbarLayout
         List<Rectangle>? controls = null;
         try
         {
-            if (TryReadControls(hwnd, bar, tray, out var occupied)) controls = occupied;
+            if (TryReadControls(hwnd, bar, tray, out var occupied))
+            {
+                controls = occupied;
+                _uiaErrorLogged = false;
+            }
         }
+        catch (TimeoutException) { throw; } // 交由调度器退避，避免立即重试
         catch (Exception ex)
         {
-            if (!_uiaErrorLogged) { _uiaErrorLogged = true; Log.Warn("任务栏 UIA 暂不可用: " + ex.Message); }
+            if (!_uiaErrorLogged) { _uiaErrorLogged = true; Log.Warn($"任务栏 UIA 暂不可用 (0x{ex.HResult:X8}) {ex.Message}"); }
         }
 
         var modern = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
@@ -102,7 +107,7 @@ public static class TaskbarLayout
     private static bool TryReadControls(IntPtr hwnd, Rectangle bar, Rectangle? tray, out List<Rectangle> occupied)
     {
         occupied = new List<Rectangle>();
-        _uia ??= new CUIAutomation();
+        _uia ??= new CUIAutomation8 { ConnectionTimeout = 500, TransactionTimeout = 500 };
         _frameCondition ??= _uia.CreateOrConditionFromArray(new[] {
             _uia.CreatePropertyCondition(UIA_PropertyIds.UIA_ClassNamePropertyId, "Windows.UI.Input.InputSite.WindowClass"),
             _uia.CreatePropertyCondition(UIA_PropertyIds.UIA_ClassNamePropertyId, "Taskbar.TaskbarFrameAutomationPeer"),
