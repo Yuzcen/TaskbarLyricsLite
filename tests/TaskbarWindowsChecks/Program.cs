@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows.Forms;
 using TaskbarLyricsLite;
 using TaskbarLyricsLite.UI;
+using TaskbarLyricsLite.Smtc;
 
 internal static class Program
 {
@@ -20,12 +21,105 @@ internal static class Program
     private static int Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        if (args is ["--web-preview", var output])
+        {
+            CheckWebReleases(output);
+            Console.WriteLine("PASS: settings release views");
+            return 0;
+        }
+        if (args is ["--latest-only"])
+        {
+            var latest = PublishedRelease.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Console.WriteLine(latest?.Tag ?? PublishedRelease.UpToDate);
+            return 0;
+        }
         CheckProbeAsync().GetAwaiter().GetResult();
+        CheckPlayback();
+        CheckReleaseCacheAsync().GetAwaiter().GetResult();
+        CheckReleases();
         CheckSettings();
         CheckRenderer();
         if (args.Contains("--isolated-desktop")) CheckNative();
         Console.WriteLine($"PASS: {_checks} Windows settings, renderer{(args.Contains("--isolated-desktop") ? ", taskbar and native popup" : "")} checks.");
         return 0;
+    }
+
+    private static void CheckPlayback()
+    {
+        Check(SmtcWatcher.IsNetEaseApp("CloudMusic.exe") && SmtcWatcher.IsNetEaseApp("NetEase.CloudMusic"), "NetEase desktop sessions");
+        foreach (var other in new[] { "Spotify.exe", "QQMusic.exe", "msedge.exe", "NCMPlayer", "NetEase.Game", "FakeCloudMusic.exe" })
+            Check(!SmtcWatcher.IsNetEaseApp(other), "ignore " + other);
+        using var queue = JsonDocument.Parse("""
+            {"list":[{"track":null},{"track":{"id":23,"name":"Test","duration":180000,
+             "artists":[{"name":"A"},{"name":"B"}],"album":{"name":"Studio"}}}]}
+            """);
+        Check(NetEaseProgress.MatchQueue(queue.RootElement, "Test", "A / B", "Studio") == new QueueTrack(23,180000), "match queue artists and duration");
+        Check(NetEaseProgress.MatchQueue(queue.RootElement, "Test", "C", "") == default, "ignore unrelated artist");
+        Check(NetEaseProgress.MatchQueue(queue.RootElement, "Test", "A", "Live") == default, "ignore other album");
+        var pixels = Enumerable.Repeat(0x404049, 1200).ToArray();
+        Check(NetEaseProgress.FindEdge(pixels) == -1, "no progress inferred from a blank bar");
+        Array.Fill(pixels, 0xc33c55, 0, 300);
+        pixels[120] = 0xffffff;
+        Check(NetEaseProgress.FindEdge(pixels) == 300, "read quarter bar with a marker");
+        pixels[412] = 0xc33c55;
+        Check(NetEaseProgress.FindEdge(pixels) == -1, "reject disconnected red regions");
+        var bar = Enumerable.Repeat(0x404049, 1431).ToArray();
+        Array.Fill(bar, 0xc33c56, 0, 938);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 938, "normal desktop position");
+        Array.Fill(bar, 0xffffff, 928, 20);
+        bar[928] = 0xfce7e9;
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 938, "hover must not rewind by ten pixels");
+        Array.Fill(bar, 0xffffff, 436, 10);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 938, "hover ignores the smaller song marker");
+        Array.Fill(bar, 0x0a3a49);
+        for (int x = 0; x < 939; x++) bar[x] = 0x0b495b + x * 155 / 939;
+        Array.Fill(bar, 0xe7f2f5, 355, 4);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 939, "blue gradient with a song marker");
+        Array.Fill(bar, 0x271f34);
+        Array.Fill(bar, 0x7357a0, 0, 149);
+        Array.Fill(bar, 0xeae9eb, 469, 4);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 149, "purple gradient with marker after position");
+        for (int x = 455; x <= 493; x++)
+        {
+            Array.Fill(bar, 0x271f34);
+            Array.Fill(bar, 0x7357a0, 0, x);
+            Array.Fill(bar, 0xeae9eb, 469, 10);
+            Array.Fill(bar, 0xffffff, x - 10, 20);
+            Check(NetEaseProgress.FindEdge(bar, 1.25) == x, "dragging through a marker at " + x);
+        }
+        Array.Fill(bar, 0x271f34);
+        Array.Fill(bar, 0xffffff, 0, 10);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 0, "drag to beginning");
+        Array.Fill(bar, 0x7357a0);
+        Array.Fill(bar, 0xffffff, 1421, 10);
+        Check(NetEaseProgress.FindEdge(bar, 1.25) == 1431, "drag to end");
+        var clock = new PlaybackClock();
+        long Step(long now, bool playing, long? position, bool seek = false, double rate = 1)
+        {
+            var result = clock.Update(now, playing, rate, 180000, null,
+                position is long ms ? new BarSample(now, ms, 100) : null, out var jumped);
+            Check(jumped == seek, "seek detection at " + now);
+            return result;
+        }
+        Check(Step(1000,true,65000,true)==65000, "launch mid-track");
+        Check(Step(3000,true,null)==67000, "interpolate through a delayed poll");
+        Check(Step(3100,true,120000,true)==120000, "seek forward");
+        Check(Step(3300,false,null)==120200 && Step(8000,false,null)==120200, "pause freezes position");
+        Check(Step(8100,false,18000,true)==18000 && Step(9100,false,null)==18000, "seek backward while paused");
+        Check(Step(9400,true,null,false,1.5)==18000 && Step(10400,true,null)==19500, "resume at playback rate");
+        Check(Step(10500,true,18000)==19600, "unchanged stale pixel cannot rewind playback");
+        Check(clock.Update(11000,true,1,180000,75000,new BarSample(11000,3000,100),out _) == 75000,
+            "native timeline has priority");
+        Check(new PlaybackClock().Update(20000,true,1,180000,null,new BarSample(19800,50000,100),out _) == 50200,
+            "async sample latency compensated on a fresh track");
+        var paused = new PlaybackClock();
+        paused.Update(0, true, 1, 180000, null, new BarSample(0, 81000, 100), out _);
+        Check(paused.Update(5000, false, 1, 180000, null, new BarSample(5000, 81000, 100), out var corrected) == 81000 && corrected,
+            "paused seek back to last measured pixel after interpolation");
+        var lines = new List<TaskbarLyricsLite.Lyrics.LyricLine> { new() { Time = -1 }, new() { Time = 20 }, new() { Time = 21.5 }, new() { Time = 95 } };
+        var select = typeof(TrayApp).GetMethod("FindIndex", BindingFlags.NonPublic | BindingFlags.Static)!;
+        foreach (var (ms, expected) in new[] { (96000, 3), (21072, 1), (21500, 2), (0, 0) })
+            Check((int)select.Invoke(null, new object[] { lines, ms / 1000.0 })! == expected, "lyric line after seek to " + ms);
     }
 
     private static async Task CheckProbeAsync()
@@ -56,6 +150,126 @@ internal static class Program
         }
         finally { resume.Set(); }
         Check(finished.Wait(1000) && await probe.MeasureAsync(Stall) == null, "discard late snapshot during backoff");
+    }
+
+    private sealed class ReleaseClock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class ReleaseHandler : HttpMessageHandler
+    {
+        internal int Reads, Heads;
+        internal bool Limited;
+        internal string Latest = "v1.0.2";
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            await Task.Delay(10, token).ConfigureAwait(false);
+            if (request.Method == HttpMethod.Head)
+            {
+                Heads++;
+                var redirect = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri(PublishedRelease.Page + "/tag/" + Latest);
+                return redirect;
+            }
+            Reads++;
+            if (Limited)
+            {
+                var error = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+                error.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(1));
+                return error;
+            }
+            if (request.Headers.IfNoneMatch.Any()) return new(System.Net.HttpStatusCode.NotModified);
+            var ok = new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            ok.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"history\"");
+            ok.Content = new StringContent("""
+                [{"tag_name":"v9.0.0","draft":false,"prerelease":false,"body":"## Test"}]
+                """);
+            return ok;
+        }
+    }
+
+    private static async Task CheckReleaseCacheAsync()
+    {
+        var dir = Directory.CreateTempSubdirectory("TaskbarReleaseTests-");
+        var path = Path.Combine(dir.FullName, "releases.json");
+        try
+        {
+            var handler = new ReleaseHandler();
+            using var http = new HttpClient(handler);
+            var time = new ReleaseClock();
+            var cache = new ReleaseCache(path, http, time);
+            await Task.WhenAll(cache.HistoryAsync(), cache.HistoryAsync(), cache.HistoryAsync(true)).ConfigureAwait(false);
+            Check(handler.Reads == 1 && cache.Cached.Items.Length == 1, "one request for concurrent views and repeated refresh");
+            cache = new ReleaseCache(path, http, time);
+            await cache.HistoryAsync().ConfigureAwait(false);
+            Check(handler.Reads == 1 && cache.Cached.Items.Length == 1, "persistent release cache");
+            await Task.WhenAll(cache.CheckAsync(), cache.CheckAsync()).ConfigureAwait(false);
+            Check(handler.Heads == 1 && handler.Reads == 1, "coalesced version checks");
+            handler.Latest = "v9.0.0";
+            time.Now = time.Now.AddMinutes(6);
+            var newer = await cache.CheckAsync().ConfigureAwait(false);
+            Check(newer?.Tag == "v9.0.0" && handler.Reads == 1, "new version reuses cached notes");
+            time.Now = time.Now.AddHours(25);
+            var refreshed = await cache.HistoryAsync().ConfigureAwait(false);
+            Check(handler.Reads == 2 && refreshed.FetchedAt == time.Now && refreshed.Items.Length == 1, "conditional 304 refresh");
+            handler.Limited = true;
+            time.Now = time.Now.AddHours(25);
+            var stale = await cache.HistoryAsync().ConfigureAwait(false);
+            Check(handler.Reads == 3 && stale.Error != null && stale.Items.Length == 1, "rate limit keeps stale notes");
+            time.Now = time.Now.AddMinutes(30);
+            await new ReleaseCache(path, http, time).HistoryAsync(true).ConfigureAwait(false);
+            Check(handler.Reads == 3, "retry-after survives restart");
+            time.Now = time.Now.AddMinutes(31);
+            await cache.HistoryAsync().ConfigureAwait(false);
+            Check(handler.Reads == 4, "retry only after backoff");
+        }
+        finally { File.Delete(path); dir.Delete(); }
+    }
+
+    private static void CheckReleases()
+    {
+        var list = PublishedRelease.Parse("""
+            [{"tag_name":"v1.0.9","draft":false,"prerelease":false},
+             {"tag_name":"v1.0.10","draft":false,"prerelease":false,"body":"Release notes"},
+             {"tag_name":"v2.0.0","draft":true,"prerelease":false},
+             {"tag_name":"v3.0.0","draft":false,"prerelease":true},
+             {"tag_name":"v4.0.0/other","draft":false,"prerelease":false}]
+            """);
+        var latest = new Uri(PublishedRelease.Page + "/tag/v1.0.10");
+        Check(PublishedRelease.NewerVersion(latest, "1.0.9") == new Version(1,0,10), "manual higher version");
+        Check(PublishedRelease.NewerVersion(latest, "1.0.10-netease.6") == null, "ignore local test suffix");
+        Check(PublishedRelease.NewerVersion(latest, "1.1.0") == null, "never suggest downgrade");
+        Check(list.Length == 2 && list[0].Tag == "v1.0.10", "numeric release order and stable tags only");
+        Check(list[0].Notes == "Release notes" && list[1].Notes.Length > 0, "missing release body");
+        Check(list[0].Status("1.0.9").Contains("有新版本"), "update available");
+        Check(list[0].Status("1.0.10") == "已是最新正式版", "up to date");
+        Check(list[0].Status("1.0.10-netease.3").Contains("暂无更高版本"), "no test build downgrade");
+        Check(PublishedRelease.Parse("[]").Length == 0, "empty feed");
+        var markdown = new PublishedRelease(new Version(1, 0, 2), "v1.0.2", "", """
+            # TaskbarLyricsLite v1.0.2
+
+            ## 更新内容
+            - **重点** 和 `code`
+
+            <script>bad()</script>
+            """);
+        var formatted = markdown.RenderHtml();
+        Check(!formatted.Contains("<h1>") && formatted.Contains("<h2>更新内容</h2>") &&
+            formatted.Contains("<li>") && formatted.Contains("<strong>重点</strong>") &&
+            formatted.Contains("<code>code</code>") && !formatted.Contains("<script>"), "Markdown release formatting");
+        using var waiting = new WebSettingsForm(new SettingsEditSession(new AppSettings(), _ => { }, _ => null), () => null);
+        waiting.ShowUpdate(markdown);
+        Check(waiting.PendingUpdate == markdown, "unshown offer survives WebView2 startup failure");
+        using var dialog = new ReleaseDialog();
+        typeof(ReleaseDialog).GetMethod("RenderNotes", Hidden)!.Invoke(dialog, new object[] { markdown.Body });
+        var native = (RichTextBox)typeof(ReleaseDialog).GetField("_notes", Hidden)!.GetValue(dialog)!;
+        Check(native.Text.Contains("更新内容") && native.Text.Contains("•") && !native.Text.Contains("##"), "native release headings and bullets");
+        Check(dialog.Text == "更新日志", "changelog dialog");
+        var read = typeof(WebSettingsForm).GetMethod("ReadSettings", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var root = JsonSerializer.SerializeToElement(new { settings = new AppSettings() }, SettingsEditSession.Json);
+        Check(read.Invoke(null, new object[] { root }) is AppSettings, "WebView accepts current settings schema");
     }
 
     private static void CheckSettings()
@@ -159,6 +373,108 @@ internal static class Program
         public Rectangle Rectangle => Rectangle.FromLTRB(L,T,R,B);
     }
 
+    private static void CheckWebReleases(string output)
+    {
+        Directory.CreateDirectory(output);
+        AppPaths.ConfigureIsolation(Path.Combine(output, "profile"));
+        // 固定两条历史记录，预览与回归测试无需访问 GitHub 或依赖实时版本数量。
+        Directory.CreateDirectory(AppPaths.CacheDir);
+        var history = new ReleaseCache.Snapshot([
+            new(new Version(1, 0, 2), "v1.0.2", "2026-12-26", "## 本次更新\n\n- 调整任务栏歌词居中位置。\n- 改进 **设置** 预览。"),
+            new(new Version(1, 0, 1), "v1.0.1", "2026-12-25", "## 修复\n\n- 修复歌词换行。")
+        ], DateTimeOffset.UtcNow);
+        File.WriteAllText(Path.Combine(AppPaths.CacheDir, "releases-v1.json"), JsonSerializer.Serialize(history));
+        var session = new SettingsEditSession(new AppSettings(), _ => { }, _ => null);
+        PublishedRelease? simulated = null;
+        using var form = new WebSettingsForm(session, () => null, _ => Task.FromResult(simulated))
+            { Opacity = 0, ShowInTaskbar = false };
+        Exception? error = null;
+        var finished = false;
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await Task.Yield();
+                var view = form.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().Single();
+                async Task WaitFor(string js)
+                {
+                    for (var i = 0; i < 100; i++)
+                    {
+                        await Task.Delay(160);
+                        if (view.CoreWebView2 != null && await view.ExecuteScriptAsync(js) == "true") return;
+                    }
+                    throw new TimeoutException("WebView2: " + js);
+                }
+                async Task Capture(string name)
+                {
+                    await Task.Delay(350);
+                    using var file = File.Create(Path.Combine(output, name + ".png"));
+                    await view.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, file);
+                }
+                await WaitFor("document.getElementById('app')?.inert === false");
+                await view.ExecuteScriptAsync("document.getElementById('tab-settings').click();document.getElementById('changelog').click()");
+                await WaitFor("document.querySelectorAll('#releaseVersions button').length > 1");
+                await Capture("releases");
+                Check(await view.ExecuteScriptAsync("!!document.querySelector('#releaseNotes li')") == "true", "web release list markup");
+                await view.ExecuteScriptAsync("document.querySelector('#releaseVersions button:nth-child(2)').click()");
+                Check(await view.ExecuteScriptAsync("document.querySelector('#releaseHeading strong').textContent === document.querySelector('#releaseVersions button:nth-child(2)').firstChild.textContent") == "true", "web historical release");
+                form.ClientSize = new Size(495, 560);
+                await Capture("narrow");
+                await view.ExecuteScriptAsync("document.getElementById('releaseClose').click()");
+                await WaitFor("!document.getElementById('releases').open");
+                await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
+                await WaitFor("document.getElementById('toast').textContent === '当前已是最新版本' && !document.querySelector('dialog[open]')");
+                await Capture("up-to-date");
+                form.ClientSize = new Size(1170, 960);
+                await view.ExecuteScriptAsync("document.getElementById('AutoCheckUpdates').click()");
+                await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'true'");
+                Check(session.Draft.AutoCheckUpdates && !session.Baseline.AutoCheckUpdates, "auto check only in draft");
+                await view.ExecuteScriptAsync("document.getElementById('revert').click()");
+                await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'false'");
+                simulated = new PublishedRelease(new Version(1,0,3), "v1.0.3", "2026-12-29",
+                    "## 更新示例\n\n- 自动检查版本更新。\n- 优化本地更新日志缓存。");
+                await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
+                await WaitFor("document.querySelector('#updateOffer[open] #updateTitle')?.textContent === '发现新版本 v1.0.3' && !document.getElementById('releases').open && !!document.querySelector('#updateNotes li')");
+                await Capture("new-version");
+                await view.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))");
+                await WaitFor("!document.querySelector('dialog[open]') && !document.getElementById('app').inert");
+                Check(form.Visible && !session.Dirty, "Escape leaves settings open and unmodified");
+                finished = true;
+            }
+            catch (Exception ex) { error = ex; }
+            finally { form.Close(); }
+        };
+        form.ShowDialog();
+        if (error != null) throw error;
+        Check(finished, "WebView2 settings test completed");
+    }
+
+    private static void CheckLiveReleases()
+    {
+        using var dialog = new ReleaseDialog();
+        var versions = (ComboBox)typeof(ReleaseDialog).GetField("_versions", Hidden)!.GetValue(dialog)!;
+        var notes = (RichTextBox)typeof(ReleaseDialog).GetField("_notes", Hidden)!.GetValue(dialog)!;
+        var status = (Label)typeof(ReleaseDialog).GetField("_status", Hidden)!.GetValue(dialog)!;
+        using var timer = new System.Windows.Forms.Timer { Interval = 100 };
+        var deadline = Environment.TickCount64 + 15000;
+        timer.Tick += (_, _) =>
+        {
+            if (versions.Items.Count > 0 || Environment.TickCount64 >= deadline) dialog.Close();
+        };
+        timer.Start();
+        dialog.ShowDialog();
+        timer.Stop();
+        Console.WriteLine($"GitHub: {versions.Items.Count} releases, {versions.Text}, {status.Text}");
+        Check(versions.Items.Count > 0 && notes.Text.Length > 0, "live GitHub releases dialog");
+        if (versions.Items.Count > 1)
+        {
+            string before = notes.Text;
+            versions.SelectedIndex = 1;
+            Check(notes.Text.Length > 0 && notes.Text != before && !notes.Text.Contains("## "),
+                "select historical release");
+        }
+    }
+
     private static void CheckNative()
     {
         // Read real taskbar geometry only, never manipulate settings, windows, or media on the user's desktop.
@@ -191,7 +507,20 @@ internal static class Program
             try
             {
                 Check(SetThreadDesktop(desk), "isolated desktop thread");
-                IntPtr Fake() => CreateWindowEx(0, "STATIC", "layout-test owner", 0x80000000,0,0,1,1,0,0,0,0);
+                using (var settings = new Form { ShowInTaskbar = false })
+                {
+                    TrayApp.PresentSettings(settings);
+                    Check(Native.IsWindowVisible(settings.Handle), "settings shown on first open");
+                    Native.ShowWindow(settings.Handle, Native.SW_HIDE);
+                    Check(!Native.IsWindowVisible(settings.Handle), "simulate hidden startup");
+                    TrayApp.PresentSettings(settings);
+                    Check(Native.IsWindowVisible(settings.Handle), "restore hidden settings HWND");
+                    settings.WindowState = FormWindowState.Minimized;
+                    TrayApp.PresentSettings(settings);
+                    Check(!Native.IsIconic(settings.Handle), "restore minimized settings");
+                }
+                if (Environment.GetCommandLineArgs().Contains("--live-releases")) CheckLiveReleases();
+                IntPtr Fake() => CreateWindowEx(8, "STATIC", "layout-test owner", 0x80000000,0,0,1,1,0,0,0,0);
                 var a = Fake(); var b = Fake();
                 Check(a != 0 && b != 0, "isolated fake taskbar owners");
                 try
@@ -273,7 +602,9 @@ internal static class Program
                         Guard(a);
                         SetWindowPos(a,new IntPtr(-1),testGap.X,testGap.Y,testGap.Width,testGap.Height,0x40);
                         SetActiveWindow(a);
-                        Check(!Above(a),"late taskbar promotion covers the independent overlay");
+                        // The fake bar may already be active and topmost. Explicitly reorder it within that band.
+                        SetWindowPos(a,new IntPtr(-1),0,0,0,0,0x13);
+                        Check(!Above(a),$"late taskbar promotion covers the independent overlay (iteration {k})");
                         signals.OnReorder(a,Native.OBJID_CLIENT);
                         signals.OnReorder(desktop,0);
                         Check(!Above(a),"ignore non-desktop and unrelated accessibility events");

@@ -28,6 +28,7 @@ internal static class Native
 
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
+    public const int SW_SHOW = 5;
     public const int ULW_ALPHA = 2;
     public const byte AC_SRC_OVER = 0;
     public const byte AC_SRC_ALPHA = 1;

@@ -11,13 +11,11 @@ public sealed class PlaybackSnapshot
     public string Artist { get; init; } = "";
     public string Album { get; init; } = "";
     public string SourceApp { get; init; } = "";
-    public bool IsNetEase { get; init; }
+    public bool Jumped { get; init; }
+    public string ProgressSource { get; init; } = "估算";
     public bool Playing { get; init; }
     public long DurationMs { get; init; }
     public long PositionMs { get; init; }
-
-    /// <summary>true 表示位置来自播放器上报的时间轴；false 表示播放器未上报进度，由本程序按播放时长估算。</summary>
-    public bool TimelineReliable { get; init; }
 
     public long SongIdHint { get; init; }
 
@@ -37,14 +35,14 @@ public sealed class SmtcWatcher
     private bool _managerErrorLogged;
 
     private string _lastTrackKey = "";
-    private long _lastPollTick;
-    private double _estimateMs;
-    private double _lastRawPosMs;
-    private long _stuckSinceTick;
-    private bool _timelineStuck;
-    private string _timelineLoggedKey = "";
-
-    public AppSettings Settings { get; set; } = new();
+    private readonly NetEaseProgress _progress = new();
+    private PlaybackClock _clock = new();
+    private QueueTrack _queueTrack;
+    private long _changedAt, _lastRaw = -1, _lastBarTick, _lastTimelineTick;
+    private DateTimeOffset _lastTimestamp;
+    private string _source = "";
+    internal long MatchedDurationMs { get; set; }
+    internal long CurrentPosition => _clock.At(Environment.TickCount64);
 
     private async Task<GlobalSystemMediaTransportControlsSessionManager?> GetManagerAsync()
     {
@@ -67,14 +65,14 @@ public sealed class SmtcWatcher
 
     public static bool IsNetEaseApp(string appId)
     {
-        if (string.IsNullOrEmpty(appId)) return false;
-        var id = appId.ToLowerInvariant();
-        return id.Contains("cloudmusic") || id.Contains("netease") || id.Contains("ncm") || id.Contains("网易云");
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return string.Equals(appId, "cloudmusic.exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(appId, "NetEase.CloudMusic", StringComparison.OrdinalIgnoreCase) ||
+            (appId.StartsWith("NetEase.CloudMusic_", StringComparison.OrdinalIgnoreCase) && appId.Contains('!'));
     }
 
-    public async Task<PlaybackSnapshot> PollAsync()
+    public async Task<PlaybackSnapshot> PollAsync(bool readProgressBar = true)
     {
-        var now = Environment.TickCount64;
         var manager = await GetManagerAsync();
         if (manager == null) return new PlaybackSnapshot();
 
@@ -91,18 +89,15 @@ public sealed class SmtcWatcher
 
         GlobalSystemMediaTransportControlsSession? best = null;
         var bestScore = double.NegativeInfinity;
-        var bestNetEase = false;
 
         foreach (var session in sessions)
         {
             string appId;
-            bool netEase;
             bool isPlaying;
             try
             {
                 appId = session.SourceAppUserModelId ?? "";
-                netEase = IsNetEaseApp(appId);
-                if (!netEase && !Settings.IncludeOtherPlayers) continue;
+                if (!IsNetEaseApp(appId)) continue;
                 isPlaying = session.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             }
             catch
@@ -110,12 +105,11 @@ public sealed class SmtcWatcher
                 continue;
             }
 
-            double score = (isPlaying ? 10 : 0) + (netEase ? 5 : 0) + (ReferenceEquals(session, _currentSession) ? 3 : 0);
+            double score = (isPlaying ? 10 : 0) + (ReferenceEquals(session, _currentSession) ? 3 : 0);
             if (score > bestScore)
             {
                 bestScore = score;
                 best = session;
-                bestNetEase = netEase;
             }
         }
 
@@ -147,11 +141,16 @@ public sealed class SmtcWatcher
         var album = (props.AlbumTitle ?? "").Trim();
         if (title.Length == 0 && artist.Length == 0) return new PlaybackSnapshot();
 
+        double rate = 1;
         var playbackStatus = GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
         try
         {
             var info = best.GetPlaybackInfo();
-            if (info != null) playbackStatus = info.PlaybackStatus;
+            if (info != null)
+            {
+                playbackStatus = info.PlaybackStatus;
+                if (info.PlaybackRate is double speed && speed is > 0 and <= 4) rate = speed;
+            }
         }
         catch
         {
@@ -176,7 +175,7 @@ public sealed class SmtcWatcher
                 var end = timeline.EndTime.TotalMilliseconds;
                 durationMs = end > start ? end - start : end;
                 if (durationMs < 0 || durationMs > 24 * 3600 * 1000.0) durationMs = 0;
-                rawPosMs = timeline.Position.TotalMilliseconds;
+                rawPosMs = timeline.Position.TotalMilliseconds - start;
                 lastUpdated = timeline.LastUpdatedTime;
                 reliable = durationMs >= 5000 && rawPosMs >= -500 && (durationMs <= 0 || rawPosMs <= durationMs + 3000);
             }
@@ -213,80 +212,50 @@ public sealed class SmtcWatcher
         }
 
         var trackKey = $"{title}\u001f{artist}\u001f{album}";
-        var trackChanged = trackKey != _lastTrackKey;
-        var dt = 0.0;
-        if (trackChanged)
+        if (trackKey != _lastTrackKey)
         {
+            var queue = await Task.Run(() => NetEaseProgress.ReadQueue(title, artist, album));
             _lastTrackKey = trackKey;
-            _lastPollTick = now;
-            _estimateMs = 0;
-            _lastRawPosMs = rawPosMs;
-            _stuckSinceTick = 0;
-            _timelineStuck = false;
-            _timelineLoggedKey = "";
+            _changedAt = Environment.TickCount64;
+            _clock = new PlaybackClock();
+            _progress.Reset();
+            _lastRaw = -1;
+            _lastTimestamp = default;
+            _lastBarTick = _lastTimelineTick = 0;
+            _source = "";
+            MatchedDurationMs = 0;
+            _queueTrack = queue;
         }
-        else
+        if (songIdHint == 0) songIdHint = _queueTrack.Id;
+        if (durationMs <= 0) durationMs = _queueTrack.DurationMs > 0 ? _queueTrack.DurationMs : MatchedDurationMs;
+        var duration = (long)Math.Round(durationMs);
+        var now = Environment.TickCount64;
+        double? timelinePosition = null;
+        if (reliable && ((long)rawPosMs != _lastRaw || lastUpdated != _lastTimestamp))
         {
-            dt = Math.Clamp(now - _lastPollTick, 0, 500);
-            _lastPollTick = now;
-        }
-
-        // 判断时间轴是否“活着”：位置在变化，或 LastUpdatedTime 是新的
-        var nowDt = DateTimeOffset.Now;
-        if (reliable && playing)
-        {
-            var freshUpdated = lastUpdated.Year > 2000 && Math.Abs((nowDt - lastUpdated).TotalSeconds) <= 3.0;
-            var moved = Math.Abs(rawPosMs - _lastRawPosMs) >= 1.0;
-            if (freshUpdated || moved)
+            var age = (DateTimeOffset.UtcNow - lastUpdated).TotalMilliseconds;
+            if (rawPosMs > 0 || _lastRaw > 0)
             {
-                _stuckSinceTick = 0;
-                _timelineStuck = false;
+                timelinePosition = rawPosMs + (playing && age is >= 0 and < 30000 ? age * rate : 0);
+                _lastTimelineTick = now;
             }
-            else
-            {
-                if (_stuckSinceTick == 0) _stuckSinceTick = now;
-                else if (now - _stuckSinceTick >= 2500) _timelineStuck = true;
-            }
-
-            _lastRawPosMs = rawPosMs;
-        }
-        else
-        {
-            _stuckSinceTick = 0;
-            // 暂停时保留卡住判断；切歌后已重置
+            _lastRaw = (long)rawPosMs;
+            _lastTimestamp = lastUpdated;
         }
 
-        var useTimeline = reliable && !_timelineStuck;
-        double positionMs;
-        if (useTimeline)
+        // 切换时等客户端先重绘进度条，避免读到上一首的末尾。
+        var hasTimeline = _lastTimelineTick > 0 && now - _lastTimelineTick < 3000;
+        var bar = readProgressBar && !hasTimeline && now - _changedAt >= 400
+            ? await _progress.PollAsync(now, duration, playing) : null;
+        now = Environment.TickCount64;
+        if (bar.HasValue) _lastBarTick = now;
+        var position = _clock.Update(now, playing, rate, duration, timelinePosition, bar, out var jumped);
+        var source = hasTimeline ? "SMTC 时间轴" :
+            _lastBarTick > 0 && now - _lastBarTick < 3500 ? "网易云进度条" : "估算";
+        if (_source != source || jumped)
         {
-            positionMs = rawPosMs;
-            if (playing)
-            {
-                if (lastUpdated.Year > 2000 && Math.Abs((nowDt - lastUpdated).TotalSeconds) <= 30)
-                    positionMs += (nowDt - lastUpdated).TotalMilliseconds;
-                else
-                    positionMs += dt;
-            }
-
-            if (positionMs < 0) positionMs = 0;
-            if (durationMs > 0 && positionMs > durationMs) positionMs = durationMs;
-            _estimateMs = positionMs;
-        }
-        else
-        {
-            if (playing) _estimateMs += dt;
-            if (durationMs > 0) _estimateMs = Math.Min(_estimateMs, durationMs);
-            if (_estimateMs < 0) _estimateMs = 0;
-            positionMs = _estimateMs;
-        }
-
-        if (_timelineLoggedKey != trackKey)
-        {
-            _timelineLoggedKey = trackKey;
-            var mode = useTimeline ? "SMTC 时间轴" : reliable ? "时间轴卡住，改用估算" : "播放器未提供进度，使用估算";
-            Log.Info($"[SMTC] {appIdStr} | {title} - {artist} | 状态={playbackStatus} 时长={durationMs / 1000:F0}s " +
-                     $"原始位置={rawPosMs / 1000:F1}s 进度来源={mode}");
+            _source = source;
+            Log.Info($"[同步] 来源={source} 位置={position}ms 时长={duration}ms 播放={playing} 跳转={jumped}");
         }
 
         return new PlaybackSnapshot
@@ -296,11 +265,11 @@ public sealed class SmtcWatcher
             Artist = artist,
             Album = album,
             SourceApp = appIdStr,
-            IsNetEase = bestNetEase,
+            Jumped = jumped,
             Playing = playing,
-            DurationMs = (long)Math.Round(durationMs),
-            PositionMs = (long)Math.Round(positionMs),
-            TimelineReliable = useTimeline,
+            DurationMs = duration,
+            PositionMs = position,
+            ProgressSource = source,
             SongIdHint = songIdHint,
         };
     }

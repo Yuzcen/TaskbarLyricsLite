@@ -24,7 +24,6 @@ public sealed class AppSettings
 {
     // 歌词显示
     public bool ShowLyrics { get; set; } = true;
-    public bool IncludeOtherPlayers { get; set; } = false;
     public bool ShowTitleCard { get; set; } = true;
     public bool Animate { get; set; } = true;
     public bool AutoAvoid { get; set; } = true;
@@ -51,6 +50,7 @@ public sealed class AppSettings
     public int LyricOffsetMs { get; set; }
     public bool HideWhenFullscreen { get; set; } = true;
     public bool AutoStart { get; set; } = false;
+    public bool AutoCheckUpdates { get; set; }
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 

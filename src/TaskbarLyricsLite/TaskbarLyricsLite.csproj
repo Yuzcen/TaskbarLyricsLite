@@ -29,6 +29,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.8.0" />
     <PackageReference Include="Interop.UIAutomationClient" Version="10.16299.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
   </ItemGroup>
@@ -39,5 +40,16 @@
     <InternalsVisibleTo Include="SettingsSessionChecks" />
     <InternalsVisibleTo Include="TaskbarWindowsChecks" />
   </ItemGroup>
+
+  <!-- 先解析桌面运行时，避免同时缺少两个框架时启动器只提示下载基础运行时。 -->
+  <Target Name="PreferDesktopRuntimePrompt" BeforeTargets="GenerateBuildRuntimeConfigurationFiles"
+          Condition="'$(SelfContained)' == 'false'">
+    <ItemGroup>
+      <GenerateRuntimeConfigurationFilesInputs Include="$(MSBuildProjectFullPath)" />
+      <_CoreRuntime Include="@(RuntimeFramework)" Condition="'%(RuntimeFramework.Identity)' == 'Microsoft.NETCore.App'" />
+      <RuntimeFramework Remove="@(_CoreRuntime)" />
+      <RuntimeFramework Include="@(_CoreRuntime)" />
+    </ItemGroup>
+  </Target>
 
 </Project>

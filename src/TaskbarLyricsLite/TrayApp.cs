@@ -20,6 +20,11 @@ public sealed class TrayApp : ApplicationContext
     private readonly LyricsService _lyrics = new();
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
+    private readonly System.Windows.Forms.Timer _lineTimer = new() { Interval = 40 };
+    private readonly System.Windows.Forms.Timer _updateTimer = new();
+    private CancellationTokenSource? _autoCheck;
+    private string? _lastOfferedTag;
+    private const int DailyInterval = 24 * 60 * 60 * 1000;
     private const int FastLayoutMs = 120, IdleLayoutMs = 800;
     private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = IdleLayoutMs };
     private readonly TaskbarLayoutSignals _layoutSignals;
@@ -72,7 +77,6 @@ public sealed class TrayApp : ApplicationContext
         if (!File.Exists(AppPaths.SettingsFile)) SettingsStore.Save(_settings);
         _committedSettings = _settings.Clone();
 
-        _watcher.Settings = _settings;
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
         _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
@@ -87,6 +91,7 @@ public sealed class TrayApp : ApplicationContext
         if (_demoMode) SetupDemo();
 
         _pollTimer.Tick += async (_, _) => await PollTickAsync();
+        _lineTimer.Tick += (_, _) => UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
         _layoutTimer.Tick += async (_, _) => await RefreshLayoutAsync();
         _zTimer.Tick += (_, _) => OnTopmostTick();
         _pollTimer.Start();
@@ -105,6 +110,8 @@ public sealed class TrayApp : ApplicationContext
             Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
             IntPtr.Zero, _foregroundHookProc, 0, 0,
             Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+        _updateTimer.Tick += async (_, _) => await CheckAutomaticallyAsync();
+        ScheduleUpdateCheck();
         if (showSettings) ShowSettings();
     }
 
@@ -187,15 +194,63 @@ public sealed class TrayApp : ApplicationContext
     private static string Truncate(string text, int max)
         => text.Length <= max ? text : text[..(max - 1)] + "…";
 
+    internal static void PresentSettings(Form form)
+    {
+        if (form.WindowState == FormWindowState.Minimized)
+            form.WindowState = FormWindowState.Normal;
+        if (!form.Visible) form.Show();
+        if (form.IsDisposed || !form.IsHandleCreated) return;
+        // 隐藏启动时，首次 Show 后 WinForms 的 Visible 可能与实际 HWND 状态不同。
+        if (!Native.IsWindowVisible(form.Handle))
+            Native.ShowWindow(form.Handle, Native.SW_SHOW);
+        form.Activate();
+        form.BringToFront();
+        Native.SetForegroundWindow(form.Handle);
+    }
+
+    private void ScheduleUpdateCheck(int delay = 15000)
+    {
+        _updateTimer.Stop();
+        _autoCheck?.Cancel();
+        if (_demoMode || !_committedSettings.AutoCheckUpdates) return;
+        _updateTimer.Interval = delay;
+        _updateTimer.Start();
+    }
+
+    private async Task CheckAutomaticallyAsync()
+    {
+        _updateTimer.Stop();
+        if (!_committedSettings.AutoCheckUpdates) return;
+        if (_fullscreenHidden) { ScheduleUpdateCheck(60000); return; }
+        using var request = new CancellationTokenSource();
+        _autoCheck = request;
+        try
+        {
+            var latest = await PublishedRelease.CheckAsync(request.Token);
+            if (request.IsCancellationRequested || latest == null || latest.Tag == _lastOfferedTag) return;
+            if (_fullscreenHidden) { ScheduleUpdateCheck(60000); return; }
+            _lastOfferedTag = latest.Tag;
+            ShowSettings();
+            if (_webSettingsForm != null) _webSettingsForm.ShowUpdate(latest);
+            else if (_settingsForm != null) ReleaseDialog.Open(_settingsForm, latest);
+        }
+        catch (Exception ex)
+        {
+            if (!request.IsCancellationRequested) Log.Warn("自动检查更新失败 " + PublishedRelease.ErrorText(ex));
+        }
+        finally
+        {
+            if (_autoCheck == request) _autoCheck = null;
+            if (!request.IsCancellationRequested) ScheduleUpdateCheck(DailyInterval);
+        }
+    }
+
     private void ShowSettings()
     {
         Log.Info("[界面] 打开设置窗口");
         if (_webSettingsForm is { IsDisposed: false })
         {
-            if (_webSettingsForm.WindowState == FormWindowState.Minimized)
-                _webSettingsForm.WindowState = FormWindowState.Normal;
-            _webSettingsForm.Activate();
-            _webSettingsForm.BringToFront();
+            PresentSettings(_webSettingsForm);
             return;
         }
 
@@ -203,6 +258,7 @@ public sealed class TrayApp : ApplicationContext
         {
             var session = new SettingsEditSession(_committedSettings, ApplyRuntimeSettings, CommitSettings);
             var form = new WebSettingsForm(session, OpenLogs);
+            form.ManualCheckStarted += () => ScheduleUpdateCheck(DailyInterval);
             _editSession = session;
             _webSettingsForm = form;
             form.FormClosed += (_, _) => ReleaseWebSettings(form);
@@ -210,12 +266,13 @@ public sealed class TrayApp : ApplicationContext
             form.RuntimeFailed += () =>
             {
                 _runtimeFailed = true;
+                var pending = form.PendingUpdate;
                 ReleaseWebSettings(form);
                 ShowNativeSettings();
+                if (pending != null && _settingsForm is { } native)
+                    native.BeginInvoke(() => ReleaseDialog.Open(native, pending));
             };
-            form.Show();
-            form.Activate();
-            Native.SetForegroundWindow(form.Handle);
+            PresentSettings(form);
             return;
         }
 
@@ -235,14 +292,12 @@ public sealed class TrayApp : ApplicationContext
         if (_settingsForm == null || _settingsForm.IsDisposed)
         {
             _settingsForm = new SettingsForm(_settings);
+            _settingsForm.ManualCheckStarted += () => ScheduleUpdateCheck(DailyInterval);
             _settingsForm.SettingsChanged += OnNativeSettingsChanged;
         }
         else _settingsForm.UpdateSettings(_settings);
 
-        if (!_settingsForm.Visible) _settingsForm.Show();
-        _settingsForm.Activate();
-        _settingsForm.BringToFront();
-        Native.SetForegroundWindow(_settingsForm.Handle);
+        PresentSettings(_settingsForm);
     }
 
     private static string? OpenLogs()
@@ -267,7 +322,10 @@ public sealed class TrayApp : ApplicationContext
             form.Close();
             if (!form.IsDisposed) return; // unfinished settings: user chose cancel
         }
+        _autoCheck?.Cancel();
+        _updateTimer.Dispose();
         _pollTimer.Stop();
+        _lineTimer.Stop();
         _layoutTimer.Stop();
         _layoutGeneration++;
         _layoutSignals.Dispose();
@@ -341,6 +399,7 @@ public sealed class TrayApp : ApplicationContext
         }
 
         _committedSettings = next.Clone();
+        if (previous.AutoCheckUpdates != next.AutoCheckUpdates) ScheduleUpdateCheck();
         UpdateMenuChecks();
         return null;
     }
@@ -350,7 +409,6 @@ public sealed class TrayApp : ApplicationContext
         var previous = _settings;
         next.Normalize();
         _settings = next.Clone();
-        _watcher.Settings = _settings;
         if (previous.ShowLyrics != _settings.ShowLyrics || previous.AutoAvoid != _settings.AutoAvoid ||
             previous.EffectiveAlignment != _settings.EffectiveAlignment)
         {
@@ -378,7 +436,7 @@ public sealed class TrayApp : ApplicationContext
                 var demo = ResolveLine(_demoIndex);
                 SetShown(demo.Primary, demo.Secondary, animate: false);
             }
-            else UpdateContentForPosition(_snapshot.PositionMs, animate: false);
+            else UpdateContentForPosition(_watcher.CurrentPosition, animate: false);
         }
 
         RefreshForegroundVisibility();
@@ -406,7 +464,7 @@ public sealed class TrayApp : ApplicationContext
             PlaybackSnapshot snap;
             try
             {
-                snap = await _watcher.PollAsync();
+                snap = await _watcher.PollAsync(_settings.ShowLyrics && !_fullscreenHidden);
             }
             catch (Exception ex)
             {
@@ -416,6 +474,7 @@ public sealed class TrayApp : ApplicationContext
 
             if (!snap.HasSession)
             {
+                _lineTimer.Stop();
                 if (_emptySinceTick == 0) _emptySinceTick = now;
                 if (now - _emptySinceTick >= 1200) ClearTrack();
                 ApplyOverlayState();
@@ -431,7 +490,10 @@ public sealed class TrayApp : ApplicationContext
                 StartTrack(snap);
             }
 
-            if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: true);
+            if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
+            if (snap.Jumped && _currentIndex >= 0 && _currentIndex < _displayLines.Count)
+                Log.Info($"[定位] 位置={snap.PositionMs}ms 行号={_currentIndex + 1} 行起点={_displayLines[_currentIndex].Time:F3}s 偏移={_settings.LyricOffsetMs}ms");
+            _lineTimer.Enabled = snap.Playing && _displayLines.Count > 0 && _settings.ShowLyrics && !_fullscreenHidden;
             ApplyOverlayState();
         }
         catch (Exception ex)
@@ -581,7 +643,7 @@ public sealed class TrayApp : ApplicationContext
 
         Log.Info($"[曲目] {snap.Title} - {snap.Artist} | 应用={snap.SourceApp} " +
                  $"时长={(snap.DurationMs > 0 ? (snap.DurationMs / 1000.0).ToString("F0") + "s" : "未知")} " +
-                 $"进度来源={(snap.TimelineReliable ? "SMTC 时间轴" : "估算")}");
+                 $"进度来源={snap.ProgressSource}");
         UpdateMenuChecks();
 
         // 立即显示开场卡片（歌名/歌手），网络查询在后台进行
@@ -592,7 +654,7 @@ public sealed class TrayApp : ApplicationContext
         if (cached != null)
         {
             ApplyDocument(cached);
-            UpdateContentForPosition(snap.PositionMs, animate: true);
+            UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
             return;
         }
 
@@ -606,7 +668,7 @@ public sealed class TrayApp : ApplicationContext
             var doc = await _lyrics.ResolveAsync(query, ct);
             if (ct.IsCancellationRequested || generation != _loadGeneration || !_hasTrack) return;
             ApplyDocument(doc);
-            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+            UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
             ApplyOverlayState();
         }
         catch (OperationCanceledException)
@@ -618,7 +680,7 @@ public sealed class TrayApp : ApplicationContext
             Log.Error("歌词加载失败", ex);
             if (generation != _loadGeneration || !_hasTrack) return;
             ApplyDocument(new LyricDocument());
-            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+            UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
         }
     }
 
@@ -640,6 +702,7 @@ public sealed class TrayApp : ApplicationContext
     private void ApplyDocument(LyricDocument doc)
     {
         _doc = doc;
+        _watcher.MatchedDurationMs = doc.MatchedDurationMs;
         if (_query == null) return;
         _displayLines = BuildDisplayLines(_query, _settings, doc, out _infoMode);
         _currentIndex = AnimHeaderIndex;

@@ -50,13 +50,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build tools/shot/shot.csproj -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Publish self-contained Windows x64
+      - name: Publish framework-dependent Windows x64
         shell: pwsh
         run: |
-          dotnet publish src/TaskbarLyricsLite/TaskbarLyricsLite.csproj -c Release -r win-x64 --self-contained true `
+          dotnet publish src/TaskbarLyricsLite/TaskbarLyricsLite.csproj -c Release -r win-x64 --self-contained false `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
+            -p:DebugType=none -p:DebugSymbols=false -o dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $config = Get-Content 'src/TaskbarLyricsLite/bin/Release/net10.0-windows10.0.19041.0/win-x64/TaskbarLyricsLite.runtimeconfig.json' -Raw | ConvertFrom-Json
+          $first = $config.runtimeOptions.frameworks | Select-Object -First 1
+          if ($first.name -ne 'Microsoft.WindowsDesktop.App' -or ([version]$first.version).Major -ne 10) {
+            throw 'Expected the .NET 10 Desktop Runtime to be checked first at launch.'
+          }
           $exe = Get-Item -LiteralPath dist/TaskbarLyricsLite.exe
           if ($exe.Length -le 0) { throw 'Published executable is empty.' }
           $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -127,9 +132,9 @@ jobs:
           gh release view $tag --json url 2>$null
           if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite." }
           $notes = @'
-          Windows x64 便携版，自包含单文件，无需额外安装 .NET 运行时。
+          Windows x64 单文件版，需要微软 [.NET 10 桌面运行时（Windows x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。
 
-          - 下载 TaskbarLyricsLite.exe，双击运行。
+          - 下载 TaskbarLyricsLite.exe，双击运行。若提示缺少 .NET，请前往微软官网选择 .NET Desktop Runtime 10 x64，安装后重新启动程序。
           - 目标 Windows API 版本为 19041；推荐仍受支持的 Windows 11 或兼容的 Windows 10 LTSC。
           - SHA256SUMS.txt 用于校验程序完整性。
           - LICENSE 为本项目 MIT 许可证；THIRD-PARTY-NOTICES.txt 为随程序分发的第三方组件版权、许可证和通知。
