@@ -224,7 +224,9 @@ main{scrollbar-width:none;scrollbar-color:auto}
 main::-webkit-scrollbar{display:none}
 .scroll-track{position:absolute;right:3px;top:38px;width:8px;background:transparent;border:0;pointer-events:none;z-index:4}
 .scroll-track[hidden]{display:none!important}
-.scroll-thumb{position:absolute;top:0;left:1px;width:6px;min-height:30px;border:0;border-radius:10px;background:#4e5b69;pointer-events:auto;cursor:grab;touch-action:none;transition:background 150ms var(--ease)}
+.scroll-thumb{position:absolute;top:0;left:50%;width:6px;min-height:24px;border:0;border-radius:10px;background:#4e5b69;pointer-events:auto;cursor:grab;touch-action:none;will-change:transform,width,height;transition:background 150ms var(--ease)}
+.scroll-thumb.squished{background:#7f94a8}
+html.reduce-motion .scroll-thumb{transition:none}
 .scroll-thumb:hover{background:#687785}
 .scroll-thumb:active,.scroll-thumb.dragging{background:#708092;cursor:grabbing}
 .scroll-thumb:focus-visible{outline:1px solid #9bb6ff;outline-offset:2px}
@@ -578,12 +580,6 @@ html.reduce-motion .app.compact-nav .tab,html.reduce-motion .app.compact-nav .na
 .page-top{padding-top:8px}
 .page-top .preview{margin-bottom:10px}
 #content{position:relative;scroll-behavior:auto;padding-top:6px}
-#end-hint{
- position:absolute;bottom:10px;left:50%;transform:translateX(-50%);pointer-events:none;
- padding:5px 14px;white-space:nowrap;border:1px solid #42526b;border-radius:16px;
- background:#222f43;color:#c6d8ff;font-size:12px;line-height:18px;z-index:5
-}
-.app.dirty #end-hint{bottom:var(--change-float-space,80px)}
 .settings-section{display:flex;flex-direction:column;gap:12px;margin:0 0 29px;min-width:0;scroll-margin-top:6px;animation:none!important}
 .settings-section:last-child{margin-bottom:0}
 .section-heading{margin:1px 0 2px;min-width:0}
@@ -1141,11 +1137,10 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   const port=scrollContent.getBoundingClientRect(),r=panels[i].getBoundingClientRect();
   return Math.max(0,scrollContent.scrollTop+r.top-port.top-6);
  }
- function stopSectionScroll(){
-  resetEndHint();
-  if(scrollJob?.frame)cancelAnimationFrame(scrollJob.frame);
-  scrollJob=null;
- }
+function stopSectionScroll(){
+ resetRebound();
+ scrollJob=null;
+}
  function updateSectionSpy(force=false){
   spyFrame=0;
   if(programMode)return;
@@ -1204,27 +1199,135 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   scrollToPosition(Math.min(sectionOffset(i),scrollLimit()));
  }
  function scrollLimit(){return Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight)}
- function scrollToPosition(target,wheel=false){
-  stopSectionScroll();
-  const start=scrollContent.scrollTop;
-  const delta=target-start;
-  const finish=()=>{
-   const pull=scrollJob?.pull;
-   scrollContent.scrollTop=target;scrollJob=null;queueSectionSpy(true);
-   if(pull&&scrollContent.scrollTop>=scrollLimit()-2)showEndHint();
-  };
-  if(reducedMotion||Math.abs(delta)<1){finish();return}
-  const duration=wheel?180:Math.min(365,Math.max(200,155+Math.abs(delta)*.12)),begin=performance.now();
-  scrollJob={target,wheel,frame:0};
-  const tick=now=>{
-   const t=Math.min(1,Math.max(0,(now-begin)/duration));
-   // Continuous ease-out. Rapid retargeting starts at the actual current scroll.
-   const eased=1-Math.pow(1-t,3);
-   scrollContent.scrollTop=start+delta*eased;
-   if(t<1)scrollJob.frame=requestAnimationFrame(tick);
-   else finish();
-  };
-  scrollJob.frame=requestAnimationFrame(tick);
+function scrollToPosition(target){
+ stopSectionScroll();
+ target=Math.max(0,Math.min(scrollLimit(),target));
+ const start=scrollContent.scrollTop;
+ if(reducedMotion||Math.abs(target-start)<1){scrollContent.scrollTop=target;queueSectionSpy(true);return}
+ scrollPos=start;scrollTarget=target;scrollVel=0;
+ scrollJob={target};
+ ensureScrollLoop();
+}
+ // Smooth scrolling follows reference A: wheel input only moves a target, and
+ // each frame the current position closes a fixed fraction (0.11 per 60Hz
+ // frame, normalised by real elapsed time) of the remaining distance.
+ // Bottom damping follows the revised model (改版.html): while approaching
+ // the bottom the virtual target may stretch past the end along a saturating
+ // rubber curve (span 300), so the list crosses the edge carrying its real
+ // velocity; the crossing hands that velocity to the overscroll spring
+ // (stiffness 105, damping ratio 0.84). Parked at the bottom, further push is
+ // fed into overVel directly. The overscroll shows as the cards' elastic give
+ // and the scrollbar thumb squashing against the bottom stop.
+ const scrollEase=.11;
+ const overStiffness=105,overDamping=.84,overTransfer=.82,overRubber=.55,overLimit=100,targetOverSpan=300;
+ let scrollRaf=0,scrollLast=0,scrollTarget=0,scrollPos=0,scrollVel=0;
+ let overPos=0,overVel=0,pushBuffer=0;
+ function pullCards(){return programMode?programPanel:lyricsStack}
+ function applyPull(px){pullCards().style.transform=px>.05?`translateY(${(-px).toFixed(2)}px)`:""}
+ function rubberTarget(excess){
+  if(excess<=0)return 0;
+  return excess*targetOverSpan/(targetOverSpan+excess);
+ }
+ function ensureScrollLoop(){
+  if(scrollRaf)return;
+  scrollLast=performance.now();
+  scrollRaf=requestAnimationFrame(scrollStep);
+ }
+ function resetRebound(){
+  if(scrollRaf){cancelAnimationFrame(scrollRaf);scrollRaf=0}
+  pushBuffer=0;overPos=0;overVel=0;applyPull(0);
+  scrollPos=scrollTarget=scrollContent.scrollTop;scrollVel=0;
+  queueScrollThumb();
+ }
+ function scrollStep(now){
+  scrollRaf=0;
+  const dt=Math.min(.045,Math.max(.001,(now-scrollLast)/1000));scrollLast=now;
+  const max=scrollLimit();
+  const factor=1-Math.pow(1-scrollEase,dt*60);
+
+  // 1. Moving toward the bottom: the effective target may stretch past the
+  // end along the rubber curve so the arrival keeps its real velocity.
+  const atBottom=scrollPos>=max-.05&&scrollTarget>=max-.05;
+  let effectiveTarget=scrollTarget;
+  if(reducedMotion){
+   if(pushBuffer||overPos||overVel){pushBuffer=0;overPos=0;overVel=0}
+   scrollPos+=(scrollTarget-scrollPos)*factor;
+   if(Math.abs(scrollTarget-scrollPos)<.05)scrollPos=scrollTarget;
+   scrollVel=0;
+  }else if(!atBottom){
+   if(pushBuffer>0&&scrollTarget>=max-.05)effectiveTarget=max+rubberTarget(pushBuffer);
+   const prev=scrollPos;
+   scrollPos+=(effectiveTarget-scrollPos)*factor;
+   scrollVel=(scrollPos-prev)/dt;
+   // This frame naturally crosses the bottom: keep the position continuous and
+   // hand the instantaneous scroll velocity straight to the spring.
+   if(scrollPos>max){
+    const cross=scrollPos-max;
+    scrollPos=max;
+    pushBuffer=0;
+    overPos=Math.min(overLimit,overPos+cross);
+    overVel=Math.max(overVel,scrollVel*overTransfer);
+    scrollVel=0;
+   }else if(Math.abs(effectiveTarget-scrollPos)<.05&&pushBuffer===0){
+    scrollPos=effectiveTarget;
+    scrollVel=0;
+   }
+  }else{
+   scrollPos=max;
+   scrollVel=0;
+   // 2. Parked at the bottom and still pushing: feed the push into overVel
+   // smoothly instead of teleporting overPos.
+   if(pushBuffer>0&&!scrollDrag){
+    const take=Math.min(pushBuffer,pushBuffer*(1-Math.exp(-24*dt)));
+    pushBuffer-=take;
+    if(pushBuffer<.05)pushBuffer=0;
+    const ceiling=Math.max(0,1-overPos/overLimit);
+    const resist=ceiling/(1+overPos/65);
+    overVel+=take*5.2*resist;
+   }
+  }
+  scrollContent.scrollTop=Math.max(0,Math.min(max,scrollPos));
+
+  // 3. Spring-damper update driven by both overscroll position and velocity.
+  if(!reducedMotion&&(overPos>.01||Math.abs(overVel)>.5)&&!scrollDrag){
+   const k=overStiffness,c=2*overDamping*Math.sqrt(k);
+   overVel+=(-k*overPos-c*overVel)*dt;
+   overPos+=overVel*dt;
+   if(overPos<0){overPos=0;overVel=0}
+   else if(overPos>overLimit){overPos=overLimit;if(overVel>0)overVel=0}
+   if(overPos<.08&&Math.abs(overVel)<1){overPos=0;overVel=0}
+  }
+  applyPull(reducedMotion?0:overPos);
+
+  if(scrollThumb){updateThumbVisual(now,dt)}
+  const scrolling=Math.abs(scrollTarget-scrollPos)>.05||(!reducedMotion&&pushBuffer>0&&!atBottom);
+  const overActive=!reducedMotion&&(overPos>.01||Math.abs(overVel)>.5||pushBuffer>.05);
+  if(scrolling||overActive||thumbSettling()){scrollRaf=requestAnimationFrame(scrollStep);return}
+  if(scrollJob){scrollJob=null;queueSectionSpy(true)}
+  settleThumb();
+ }
+ // 统一目标增量（滚轮使用）：向上滚清空缓冲并协助收回；向下滚把超出底部的
+ // 行程记入缓冲（未到底上限 1200 决定穿底速度，到底后上限 280 用于续推）。
+ function pushInputDelta(delta){
+  const max=scrollLimit();
+  if(!scrollRaf){
+   scrollPos=scrollTarget=scrollContent.scrollTop;scrollVel=0;
+   if(!thumbBaseH||scrollTrack.hidden)measureScrollBase();
+  }
+  if(delta<0){
+   pushBuffer=0;
+   if(overPos>0)overVel=Math.min(overVel,delta*3.2);
+   scrollTarget=Math.max(0,scrollTarget+delta);
+  }else if(delta>0){
+   const next=scrollTarget+delta;
+   if(next>max){
+    const excess=next-max;
+    scrollTarget=max;
+    const bufCap=scrollPos<max-.5?1200:280;
+    pushBuffer=Math.min(bufCap,pushBuffer+excess);
+   }else scrollTarget=next;
+  }
+  ensureScrollLoop();
  }
  const motionSlider=$("SettingsMotion"),motionModes=["System","On","Off"],modeLabels=q(".motion-track .mode");
  motionSlider.addEventListener("input",()=>{
@@ -1241,8 +1344,12 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   reducedMotion=reduce;
   document.documentElement.classList.toggle("reduce-motion",reduce);
   if(!reduce)return;
-  resetEndHint();
-  if(scrollJob){const target=scrollJob.target;stopSectionScroll();scrollContent.scrollTop=target;queueSectionSpy(true)}
+  const snapTarget=scrollRaf?scrollTarget:scrollJob?scrollJob.target:null;
+  resetRebound();
+  if(snapTarget!==null&&snapTarget!==scrollContent.scrollTop){
+   scrollContent.scrollTop=Math.max(0,Math.min(scrollLimit(),snapTarget));
+   queueScrollThumb();queueSectionSpy(true);
+  }
   if(subpageMotion){subpageMotion.cancel();subpageMotion=null}
   q(".switch").forEach(stopSwitch);
   if(currentSelect){
@@ -1265,7 +1372,7 @@ function syncDirty(){
   changeAnnounce.textContent=changed?"设置已修改":"";
   queueChangeFloat();
   if(changed)requestAnimationFrame(()=>{
-   if(keepEnd&&!scrollJob)scrollContent.scrollTop=scrollLimit();
+   if(keepEnd&&!scrollRaf&&!scrollJob)scrollContent.scrollTop=scrollLimit();
    ensureFocusedChangeSpace();
   });
  }
@@ -1652,33 +1759,123 @@ document.addEventListener("keydown",e=>{
 });
 
 const scrollContent=$("content"),scrollTrack=$("scroll-track"),scrollThumb=$("scroll-thumb");
-let scrollFrame=0,thumbTravel=0,maxScroll=0,scrollDrag=null;
-function updateScrollThumb(){
- scrollFrame=0;
+let scrollFrame=0,thumbTrackHeight=0,thumbBaseH=0,maxScroll=0,scrollDrag=null;
+// Scroll thumb jelly (reference B): while the list is pushed past its bottom,
+// the thumb is pinned to the bottom stop, squashed by the overscroll and
+// widened to keep its volume; the spring release eases both sizes back.
+const thumbMinH=24,thumbSquish=.0125;
+let thumbDispH=0,thumbDispW=6,thumbReady=false;
+function rubberBand(dist,maxPull){
+ if(dist<=0)return 0;
+ const h=Math.max(120,maxPull);
+ return dist*overRubber*h/(h+overRubber*dist);
+}
+function thumbHoverW(){return scrollThumb.matches(":hover")||scrollThumb.classList.contains("dragging")?8:6}
+function measureScrollBase(){
  const mainBox=scrollContent.getBoundingClientRect(),workBox=pageSurface.getBoundingClientRect();
  maxScroll=Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight);
- if(maxScroll<=1||mainBox.height<25){scrollTrack.hidden=true;return}
+ if(maxScroll<=1||mainBox.height<25){scrollTrack.hidden=true;return false}
  scrollTrack.hidden=false;
- const trackHeight=Math.max(1,scrollContent.clientHeight-6),thumbHeight=Math.max(30,Math.min(trackHeight-3,Math.round(trackHeight*scrollContent.clientHeight/scrollContent.scrollHeight)));
- thumbTravel=Math.max(0,trackHeight-thumbHeight);
- scrollTrack.style.top=(mainBox.top-workBox.top+3)+"px";scrollTrack.style.height=trackHeight+"px";
- scrollThumb.style.height=thumbHeight+"px";
- scrollThumb.style.transform="translateY("+(thumbTravel*scrollContent.scrollTop/maxScroll)+"px)";
+ thumbTrackHeight=Math.max(1,scrollContent.clientHeight-6);
+ thumbBaseH=Math.max(28,Math.min(thumbTrackHeight-3,Math.round(thumbTrackHeight*scrollContent.clientHeight/scrollContent.scrollHeight)));
+ scrollTrack.style.top=(mainBox.top-workBox.top+3)+"px";scrollTrack.style.height=thumbTrackHeight+"px";
+ return true;
+}
+function applyThumbVisual(h,w,y){
+ scrollThumb.style.height=h.toFixed(2)+"px";
+ scrollThumb.style.width=w.toFixed(2)+"px";
+ scrollThumb.style.transform="translate(-50%, "+y.toFixed(2)+"px)";
+}
+function thumbTargets(hoverW){
+ let h=thumbBaseH,w=hoverW;
+ if(overPos>.2&&!reducedMotion){
+  const ratio=1/(1+overPos*thumbSquish);
+  h=Math.max(thumbMinH,thumbBaseH*ratio);
+  w=hoverW*(1+(1-h/thumbBaseH)*.72);
+ }
+ return [h,w];
+}
+function updateScrollThumb(){
+ scrollFrame=0;
+ if(scrollRaf)return;
+ if(!measureScrollBase()){scrollThumb.classList.remove("squished");return}
+ const hoverW=thumbHoverW(),top=scrollContent.scrollTop;
+ thumbDispH=thumbBaseH;thumbDispW=hoverW;thumbReady=true;
+ const progress=maxScroll>0?Math.max(0,Math.min(1,top/maxScroll)):0;
+ applyThumbVisual(thumbBaseH,hoverW,progress*Math.max(0,thumbTrackHeight-thumbBaseH));
+ scrollThumb.classList.remove("squished");
  scrollThumb.setAttribute("aria-valuemax",String(Math.round(maxScroll)));
- scrollThumb.setAttribute("aria-valuenow",String(Math.round(scrollContent.scrollTop)));
+ scrollThumb.setAttribute("aria-valuenow",String(Math.round(top)));
 }
 function queueScrollThumb(){if(!scrollFrame)scrollFrame=requestAnimationFrame(updateScrollThumb)}
+function updateThumbVisual(now,dt){
+ if(!thumbBaseH||!thumbTrackHeight){
+  if(!measureScrollBase()){scrollThumb.classList.remove("squished");return}
+ }
+ if(!thumbReady){thumbDispH=thumbBaseH;thumbDispW=thumbHoverW();thumbReady=true}
+ const hoverW=thumbHoverW();
+ const [targetH,targetW]=thumbTargets(hoverW);
+ const smooth=1-Math.exp(-34*dt);
+ thumbDispH+=(targetH-thumbDispH)*smooth;
+ thumbDispW+=(targetW-thumbDispW)*smooth;
+ const h=Math.min(thumbTrackHeight,Math.max(thumbMinH,thumbDispH));
+ // 用 (scrollPos + overPos) 统一计算进度，防止回弹中途往上滚动时滑块跳变
+ const progress=maxScroll>0?Math.max(0,Math.min(1,(scrollPos+(reducedMotion?0:overPos))/maxScroll)):0;
+ const y=progress*Math.max(0,thumbTrackHeight-h);
+ applyThumbVisual(h,thumbDispW,y);
+ scrollThumb.classList.toggle("squished",overPos>2&&!reducedMotion);
+ scrollThumb.setAttribute("aria-valuemax",String(Math.round(maxScroll)));
+ scrollThumb.setAttribute("aria-valuenow",String(Math.round(Math.max(0,Math.min(maxScroll,scrollPos)))));
+}
+function thumbSettling(){
+ if(!thumbBaseH)return false;
+ const [th,tw]=thumbTargets(thumbHoverW());
+ return Math.abs(thumbDispH-th)+Math.abs(thumbDispW-tw)>.03;
+}
+function settleThumb(){
+ thumbReady=false;thumbDispH=0;
+ scrollThumb.classList.remove("squished");
+ queueScrollThumb();
+}
 scrollContent.addEventListener("scroll",queueScrollThumb,{passive:true});
+scrollThumb.addEventListener("pointerenter",queueScrollThumb);
+scrollThumb.addEventListener("pointerleave",queueScrollThumb);
 const scrollSizer=new ResizeObserver(queueScrollThumb);scrollSizer.observe(scrollContent);panels.forEach(p=>scrollSizer.observe(p));scrollSizer.observe(programPanel);
 new MutationObserver(queueScrollThumb).observe(scrollContent,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["hidden"]});
 scrollThumb.addEventListener("pointerdown",e=>{
- if(e.button!==0||thumbTravel<=0)return;
+ if(e.button!==0)return;
+ if(!measureScrollBase()||maxScroll<=0)return;
+ const travel=Math.max(1,thumbTrackHeight-thumbBaseH);
  e.preventDefault();scrollThumb.focus({preventScroll:true});
- scrollDrag={id:e.pointerId,y:e.clientY,top:scrollContent.scrollTop,max:maxScroll,travel:thumbTravel};
+ pushBuffer=0;
+ scrollDrag={id:e.pointerId,y:e.clientY,top:scrollContent.scrollTop,max:maxScroll,travel};
  scrollThumb.setPointerCapture(e.pointerId);scrollThumb.classList.add("dragging");
 });
-scrollThumb.addEventListener("pointermove",e=>{if(scrollDrag?.id===e.pointerId){scrollContent.scrollTop=Math.max(0,Math.min(scrollDrag.max,scrollDrag.top+(e.clientY-scrollDrag.y)*scrollDrag.max/scrollDrag.travel));queueScrollThumb()}});
-function endScrollDrag(e){if(scrollDrag?.id===e.pointerId){scrollDrag=null;scrollThumb.classList.remove("dragging");if(scrollThumb.hasPointerCapture(e.pointerId))scrollThumb.releasePointerCapture(e.pointerId)}}
+scrollThumb.addEventListener("pointermove",e=>{
+ if(scrollDrag?.id!==e.pointerId)return;
+ const raw=scrollDrag.top+(e.clientY-scrollDrag.y)*scrollDrag.max/scrollDrag.travel;
+ if(raw>scrollDrag.max){
+  // Dragged past the end: the list holds at the bottom and the thumb squashes.
+  scrollContent.scrollTop=scrollDrag.max;
+  scrollPos=scrollTarget=scrollDrag.max;scrollVel=0;pushBuffer=0;
+  overPos=Math.min(overLimit,rubberBand(raw-scrollDrag.max,scrollContent.clientHeight*.5));
+  overVel=0;
+  if(!scrollRaf)ensureScrollLoop();
+ }else{
+  const y=Math.max(0,raw);
+  scrollContent.scrollTop=y;
+  scrollPos=scrollTarget=y;scrollVel=0;pushBuffer=0;
+  overPos=0;overVel=0;applyPull(0);
+  queueScrollThumb();
+ }
+});
+function endScrollDrag(e){
+ if(scrollDrag?.id!==e.pointerId)return;
+ scrollDrag=null;scrollThumb.classList.remove("dragging");
+ if(scrollThumb.hasPointerCapture(e.pointerId))scrollThumb.releasePointerCapture(e.pointerId);
+ if(overPos>0||overVel!==0)ensureScrollLoop();
+ queueScrollThumb();
+}
 scrollThumb.addEventListener("pointerup",endScrollDrag);scrollThumb.addEventListener("pointercancel",endScrollDrag);scrollThumb.addEventListener("lostpointercapture",endScrollDrag);
 scrollThumb.addEventListener("keydown",e=>{
  const page=Math.max(30,scrollContent.clientHeight-20);
@@ -1940,67 +2137,33 @@ q(".setting-card,.preview").forEach(card=>{
  new ResizeObserver(queueChangeFloat).observe(changeFloat);
  scrollContent.addEventListener("focusin",()=>{if($("app").classList.contains("dirty"))requestAnimationFrame(ensureFocusedChangeSpace)});
 
- // Direct input always wins over programmatic navigation, but a setting's own
- // slider wheel and the dropdown's list wheel retain their independent meaning.
- scrollContent.addEventListener("scroll",()=>queueSectionSpy(),{passive:true});
- // Only move the visible cards during the rebound. The scroll range never changes.
- const endHint=document.createElement("div");
- endHint.id="end-hint";endHint.hidden=true;endHint.setAttribute("role","status");
- endHint.textContent="已经到底啦 ♪";pageSurface.append(endHint);
- let rebound=null,hintTimer=0,lastWheel=0,pressure=0;
- function resetEndHint(){
-  clearTimeout(hintTimer);endHint.hidden=true;pressure=0;
-  rebound?.cancel();rebound=null;
-  endHint.getAnimations().forEach(a=>a.cancel());
+// Direct input always wins over programmatic navigation, but a setting's own
+// slider wheel and the dropdown's list wheel retain their independent meaning.
+scrollContent.addEventListener("scroll",()=>queueSectionSpy(),{passive:true});
+scrollContent.addEventListener("wheel",e=>{
+ if(!e.cancelable||e.defaultPrevented||!e.deltaY||e.ctrlKey||e.metaKey||e.shiftKey||
+    e.target.closest(".select-pop")||scrollDrag||document.querySelector("dialog[open]"))return;
+ e.preventDefault();
+ const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?scrollContent.clientHeight:1);
+ const max=scrollLimit();
+ if(reducedMotion){
+  resetRebound();
+  scrollContent.scrollTop=Math.max(0,Math.min(max,scrollContent.scrollTop+delta));
+  queueScrollThumb();queueSectionSpy(true);
+  return;
  }
- function showEndHint(){
-  if(!endHint.hidden)return;
-  endHint.hidden=false;
-  if(!reducedMotion){
-   const options={duration:900,easing:"linear"};
-   rebound=(programMode?programPanel:lyricsStack).animate([
-    {transform:"translateY(0)",easing:"cubic-bezier(.18,.78,.26,1)"},
-    {transform:"translateY(-48px)",offset:.2},
-    {transform:"translateY(-48px)",offset:.68,easing:"cubic-bezier(.2,.7,.3,1)"},
-    {transform:"translateY(0)"}
-   ],options);
-   endHint.animate([{opacity:0},{opacity:1,offset:.18},{opacity:1,offset:.64},{opacity:0,offset:.76},{opacity:0}],options);
-  }
-  hintTimer=setTimeout(resetEndHint,900);
- }
- scrollContent.addEventListener("wheel",e=>{
-  if(!e.cancelable||e.defaultPrevented||!e.deltaY||e.ctrlKey||e.metaKey||e.shiftKey||
-     e.target.closest(".select-pop")||scrollDrag||document.querySelector("dialog[open]"))return;
-  e.preventDefault();
-  const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?scrollContent.clientHeight:1);
-  const max=scrollLimit(),now=performance.now();
-  if(now-lastWheel>240||delta<0)pressure=0;
-  lastWheel=now;
-  const current=scrollContent.scrollTop;
-  const base=scrollJob?.wheel&&(scrollJob.target-current)*delta>=0?scrollJob.target:current;
-  const target=Math.min(max,Math.max(0,base+delta));
-  if(delta>0&&base>=max-2&&(!scrollJob||(scrollJob.wheel&&scrollJob.target>=max-2))){
-   pressure+=delta;
-   if(pressure>=36){
-    if(scrollJob?.wheel)scrollJob.pull=true;
-    else{
-     if(!programMode&&max>0)selectSection(panels.length-1);
-     showEndHint();
-    }
-   }
-   return;
-  }
-  scrollToPosition(target,true);
- },{passive:false});
- scrollContent.addEventListener("pointerdown",e=>{
-  if((scrollJob||!endHint.hidden)&&!e.target.closest(".select-pop")){stopSectionScroll();queueSectionSpy(true)}
- },{passive:true});
+ if(scrollJob)scrollJob=null; // direct input takes over from a section jump
+ pushInputDelta(delta);
+},{passive:false});
+scrollContent.addEventListener("pointerdown",e=>{
+ if((scrollRaf||scrollJob||overPos>0)&&!e.target.closest(".select-pop")){stopSectionScroll();queueSectionSpy(true)}
+},{passive:true});
  scrollContent.addEventListener("keydown",e=>{
-  if(!scrollJob||e.defaultPrevented||e.target!==scrollContent)return;
+  if((!scrollRaf&&!scrollJob&&!(overPos>0))||e.defaultPrevented||e.target!==scrollContent)return;
   if(["PageUp","PageDown","Home","End","ArrowUp","ArrowDown"," "].includes(e.key)){stopSectionScroll();queueSectionSpy(true)}
  });
- scrollThumb.addEventListener("pointerdown",()=>{if(scrollJob){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
- scrollThumb.addEventListener("keydown",()=>{if(scrollJob){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
+ scrollThumb.addEventListener("pointerdown",()=>{if(scrollRaf||scrollJob||overPos>0){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
+ scrollThumb.addEventListener("keydown",()=>{if(scrollRaf||scrollJob||overPos>0){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
  const sectionSizer=new ResizeObserver(()=>queueSectionSpy());
  sectionSizer.observe(scrollContent);panels.forEach(panel=>sectionSizer.observe(panel));
  selectSection(0);

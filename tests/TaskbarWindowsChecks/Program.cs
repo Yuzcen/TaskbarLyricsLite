@@ -429,9 +429,9 @@ internal static class Program
                     }
                     throw new TimeoutException("WebView2: " + js);
                 }
-                async Task Capture(string name)
+                async Task Capture(string name, int delay=350)
                 {
-                    await Task.Delay(350);
+                    await Task.Delay(delay);
                     using var file = File.Create(Path.Combine(output, name + ".png"));
                     await view.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, file);
                 }
@@ -502,15 +502,133 @@ internal static class Program
                         var smooth = await view.ExecuteScriptAsync("wheel(160);el('content').scrollTop===0");
                         Check(smooth == (mode == MotionMode.On ? "true" : "false"), "wheel obeys motion setting");
                         await WaitFor("Math.abs(el('content').scrollTop-160)<2");
-                        await view.ExecuteScriptAsync("for(let i=0;i<16;i++)wheel(140)");
-                        await WaitFor("!el('end-hint').hidden && el('end-hint').textContent==='已经到底啦 ♪'");
+                        await view.ExecuteScriptAsync("for(let i=0;i<40;i++)wheel(140)");
+                        await WaitFor("el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
                         if (mode == MotionMode.On)
                         {
-                            Check(await view.ExecuteScriptAsync("el('lyrics-stack').getAnimations().length===1")=="true","one rebound per burst");
-                            await Capture("pull");
+                            // Rolling trace: one realistic wheel run (25ms per notch, 100px)
+                            // from the top to past the bottom. Reference A's smooth follow
+                            // carries the list; reference B's rubber intake and spring turn
+                            // the overflow into a damped give while the thumb squashes at
+                            // the bottom stop.
+                            await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  window.__lift=()=>{const m=/matrix\(([^)]+)\)/.exec(getComputedStyle(el('lyrics-stack')).transform);return m?-parseFloat(m[1].split(',')[5]):0};
+                                  window.__watch=ms=>{window.__peakLift=0;const t0=performance.now();const loop=()=>{const l=window.__lift();if(l>window.__peakLift)window.__peakLift=l;if(performance.now()-t0<ms)requestAnimationFrame(loop)};requestAnimationFrame(loop)};
+                                  el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+                                  el('content').scrollTop=0;
+                                })()
+                                """);
+                            await Task.Delay(120);
+                            await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  window.__trace=[];window.__traceStop=false;
+                                  const base=el('scroll-thumb').getBoundingClientRect();
+                                  window.__baseThumbH=base.height;window.__baseThumbW=base.width;
+                                  const t0=performance.now();
+                                  const loop=()=>{
+                                    if(window.__traceStop)return;
+                                    const r=el('scroll-thumb').getBoundingClientRect();
+                                    window.__trace.push([Math.round(performance.now()-t0),Math.round(el('content').scrollTop),+window.__lift().toFixed(1),+(r.height/window.__baseThumbH).toFixed(3),+(r.width/window.__baseThumbW).toFixed(2),el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-1]);
+                                    requestAnimationFrame(loop);
+                                  };
+                                  requestAnimationFrame(loop);
+                                  let n=0;const id=setInterval(()=>{wheel(100);if(++n>=40)clearInterval(id)},25);
+                                  setTimeout(()=>window.__traceStop=true,2600);
+                                })()
+                                """);
+                            await Task.Delay(2750);
+                            var trace = await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  const tr=window.__trace;
+                                  let maxLift=0,maxStep=0,peak=0,minThumb=1,minThumbOffBottom=1,maxThumbW=1,offBottom=false;
+                                  for(let i=0;i<tr.length;i++){
+                                    if(tr[i][2]>maxLift)maxLift=tr[i][2];
+                                    if(tr[i][3]<minThumb)minThumb=tr[i][3];
+                                    if(tr[i][4]>maxThumbW)maxThumbW=tr[i][4];
+                                    if(!tr[i][5]&&tr[i][3]<minThumbOffBottom)minThumbOffBottom=tr[i][3];
+                                    if(tr[i][2]>0.5&&!tr[i][5])offBottom=true;
+                                    if(i){const d=tr[i][2]-tr[i-1][2];if(d>maxStep)maxStep=d;if(tr[i][2]>tr[peak][2])peak=i;}
+                                  }
+                                  let secondRise=false;
+                                  for(let i=peak+2;i<tr.length;i++)if(tr[i][2]>tr[i-1][2]+0.6)secondRise=true;
+                                  return JSON.stringify({maxLift:+maxLift.toFixed(1),maxStep:+maxStep.toFixed(1),secondRise,offBottom,minThumb:+minThumb.toFixed(3),minThumbOffBottom:+minThumbOffBottom.toFixed(3),maxThumbW:+maxThumbW.toFixed(2),lastThumb:tr[tr.length-1][3],last:tr[tr.length-1],frames:tr.length});
+                                })()
+                                """);
+                            Console.WriteLine("Roll trace: " + trace);
+                            var tdoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Deserialize<string>(trace)!).RootElement;
+                            Check(tdoc.GetProperty("maxLift").GetDouble() >= 50 && tdoc.GetProperty("maxLift").GetDouble() <= 100.5,
+                                "fast arrival builds a spring give up to the overscroll ceiling");
+                            Check(tdoc.GetProperty("maxStep").GetDouble() <= 40,
+                                "bottom give builds continuously from the buffered overflow");
+                            Check(!tdoc.GetProperty("secondRise").GetBoolean(),
+                                "bottom give springs back in one single motion");
+                            Check(!tdoc.GetProperty("offBottom").GetBoolean(),
+                                "the give only ever shows while the list is truly at the bottom");
+                            Check(tdoc.GetProperty("last")[2].GetDouble() <= 0.2 && tdoc.GetProperty("last")[1].GetInt32() > 0,
+                                "bottom give settles back to rest");
+                            Check(tdoc.GetProperty("minThumbOffBottom").GetDouble() >= 0.99,
+                                "scroll thumb only deforms at the bottom stop, never while scrolling");
+                            Check(tdoc.GetProperty("minThumb").GetDouble() <= 0.85 && tdoc.GetProperty("minThumb").GetDouble() >= 0.3,
+                                "scroll thumb squashes against the bottom stop with the give");
+                            Check(tdoc.GetProperty("maxThumbW").GetDouble() >= 1.05,
+                                "squashed thumb widens to keep its volume");
+                            Check(tdoc.GetProperty("lastThumb").GetDouble() >= 0.99,
+                                "scroll thumb recovers after the bottom give is released");
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            // Resting at the bottom: one notch gives a light give.
+                            await view.ExecuteScriptAsync("window.__watch(900);wheel(100)");
+                            await Task.Delay(80);
+                            await Capture("rebound", 120);
+                            await Task.Delay(780);
+                            var light = double.Parse(await view.ExecuteScriptAsync("window.__peakLift"), System.Globalization.CultureInfo.InvariantCulture);
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            Check(light >= 5 && light <= 45,
+                                "one notch at the bottom gives a light damped give that springs back");
+                            // A single notch near the bottom only pushes the smaller overflow.
+                            await view.ExecuteScriptAsync("el('content').scrollTop=Math.max(0,el('content').scrollHeight-el('content').clientHeight-40)");
+                            await Task.Delay(80);
+                            await view.ExecuteScriptAsync("window.__watch(900);wheel(100)");
+                            await Task.Delay(950);
+                            var near = double.Parse(await view.ExecuteScriptAsync("window.__peakLift"), System.Globalization.CultureInfo.InvariantCulture);
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            Check(near >= 0.5 && near < light,
+                                "overflow near the bottom only gives as much as actually passed the end");
+                            // Another downward notch during the give continues from the
+                            // current overscroll instead of snapping back first.
+                            await view.ExecuteScriptAsync("el('content').scrollTop=el('content').scrollHeight");
+                            await Task.Delay(80);
+                            await view.ExecuteScriptAsync("window.__watch(900);wheel(100)");
+                            await Task.Delay(110);
+                            var midBefore = double.Parse(await view.ExecuteScriptAsync("window.__lift()"), System.Globalization.CultureInfo.InvariantCulture);
+                            await view.ExecuteScriptAsync("window.__watch(700);wheel(120)");
+                            await Task.Delay(70);
+                            var midAfter = double.Parse(await view.ExecuteScriptAsync("window.__lift()"), System.Globalization.CultureInfo.InvariantCulture);
+                            await Task.Delay(700);
+                            Check(midBefore > 1 && midAfter >= midBefore * 0.8 && midAfter > 1,
+                                "a notch during the bottom give adds to it instead of restarting from zero");
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            // Scrolling up pulls the give back with the spring and scrolls away.
+                            await view.ExecuteScriptAsync("el('content').scrollTop=Math.max(0,el('content').scrollHeight-el('content').clientHeight-300)");
+                            await Task.Delay(80);
+                            await view.ExecuteScriptAsync("window.__watch(900);for(let i=0;i<10;i++)wheel(140)");
+                            await Task.Delay(820);
+                            var pushLift = double.Parse(await view.ExecuteScriptAsync("window.__peakLift"), System.Globalization.CultureInfo.InvariantCulture);
+                            Console.WriteLine("Give lift px: " + await view.ExecuteScriptAsync("({fast:" + tdoc.GetProperty("maxLift").GetDouble() + ",light:" + light + ",near:" + near + ",midBefore:" + midBefore + ",midAfter:" + midAfter + ",push:" + pushLift + "})"));
+                            await view.ExecuteScriptAsync("wheel(-200)");
+                            await Task.Delay(800);
+                            Check(pushLift > 1 && await view.ExecuteScriptAsync("(()=>{const m=/matrix\\(([^)]+)\\)/.exec(getComputedStyle(el('lyrics-stack')).transform);const l=m?-parseFloat(m[1].split(',')[5]):0;return l<=0.2&&el('content').scrollTop<el('content').scrollHeight-el('content').clientHeight-50})()") == "true",
+                                "scrolling up releases the give and leaves the bottom");
+                            // Leave the scroll resting at the bottom for the shared post-checks.
+                            await view.ExecuteScriptAsync("el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));el('content').scrollTop=el('content').scrollHeight");
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
                         }
-                        else Check(await view.ExecuteScriptAsync("el('lyrics-stack').getAnimations().length===0")=="true","reduced motion hint only");
-                        await WaitFor("el('end-hint').hidden && bottomGap()<100 && bottomGap()>40 && el('tab-sync').hasAttribute('aria-current')");
+                        else
+                        {
+                            await Task.Delay(200);
+                            Check(await view.ExecuteScriptAsync("getComputedStyle(el('lyrics-stack')).transform==='none'&&el('lyrics-stack').getAnimations().length===0&&!el('end-hint')")=="true","reduced motion stays still");
+                        }
+                        await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none' && bottomGap()<100 && bottomGap()>40 && el('tab-sync').hasAttribute('aria-current')");
                         Check(await view.ExecuteScriptAsync("wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='50'")=="true","slider retains wheel");
                         await view.ExecuteScriptAsync("wheel(120,'LyricOffsetMs');el('tab-display').click();el('tab-settings').click()");
                     }
