@@ -39,7 +39,7 @@ internal static class Program
         CheckReleases();
         CheckSettings();
         CheckRenderer();
-        if (args.Contains("--isolated-desktop")) CheckNative();
+        if (args.Contains("--isolated-desktop")) { CheckTaskbarSurface(); CheckNative(); }
         Console.WriteLine($"PASS: {_checks} Windows settings, renderer{(args.Contains("--isolated-desktop") ? ", taskbar and native popup" : "")} checks.");
         return 0;
     }
@@ -475,6 +475,58 @@ internal static class Program
         }
     }
 
+    private static void CheckTaskbarSurface()
+    {
+        // 独立测试窗口放在可见桌面之外。父窗口和绘制线程都必须能处理消息。
+        var bar = CreateWindowEx(0x08000080, "STATIC", "slot-test", 0x80000000, -24000,-24000,1200,60,0,0,0,0);
+        Check(bar != 0, "offscreen test taskbar");
+        try
+        {
+            ShowWindow(bar, 4);
+            GetWindowRect(bar, out var host);
+            var gap = new Rectangle(host.Rectangle.X + 250, host.Rectangle.Y, 700, 60);
+            using var surface = new TaskbarSurface();
+            using var dib = new LayeredBitmap();
+            Check(dib.Ensure(gap.Width, gap.Height), "test surface DIB");
+            void Wait(Func<bool> condition, string message)
+            {
+                long deadline = Environment.TickCount64 + 3000;
+                do
+                {
+                    Application.DoEvents();
+                    if (condition()) { Check(true,message); return; }
+                    Thread.Sleep(5);
+                } while (Environment.TickCount64 < deadline);
+                throw new InvalidOperationException(message);
+            }
+            IntPtr Child() => Native.FindWindowEx(bar, 0, "STATIC", null);
+            surface.Submit(bar, gap, 0);
+            Wait(() => Child()!=0 && !IsWindowVisible(Child()), "surface is ready before Start opens");
+            var child = Child();
+            Check(Native.GetWindowThreadProcessId(child,out _) != Native.GetWindowThreadProcessId(bar,out _),
+                "child has a dedicated message pump");
+            Check((GetWindowLongPtr(child,-20).ToInt64() & 0x08080020) == 0x08080020 &&
+                  (GetWindowLongPtr(child,-16).ToInt64() & 0x48000000) == 0x48000000,
+                "layered, disabled, click-through and non-activating child");
+            for (int i = 0; i < 5; i++)
+            {
+                var target = gap with { X = gap.X + i };
+                surface.Submit(bar, target, dib.Bits);
+                Wait(() => IsWindowVisible(child) && GetWindowRect(child,out var r) &&
+                    r.Rectangle==target && host.Rectangle.Contains(r.Rectangle), "lyrics stay inside taskbar during Start and tray drag");
+                surface.Submit(bar, target, 0);
+                Wait(() => !IsWindowVisible(child) && Child()==child, "normal desktop reuses hidden surface");
+            }
+            surface.Submit(bar, gap, dib.Bits);
+            Wait(() => IsWindowVisible(child), "restore after panel switch");
+            surface.Submit(bar, gap with { Y = gap.Y - 1 }, dib.Bits);
+            Wait(() => !IsWindowVisible(child), "reject even one pixel outside the taskbar");
+            surface.Submit(0, default, 0);
+            Wait(() => Child()==0, "release child if layout is lost");
+        }
+        finally { DestroyWindow(bar); }
+    }
+
     private static void CheckNative()
     {
         // Read real taskbar geometry only, never manipulate settings, windows, or media on the user's desktop.
@@ -659,6 +711,10 @@ internal static class Program
                         Check(!Above(shellPopup),"reorder does not raise through a shell popup");
                         Guard(shellPopup);
                         Check(!Above(shellPopup),"guard does not raise lyrics through shell-owned popup");
+                        SetWindowPos(shellPopup,new IntPtr(-1),testGap.X,testGap.Y-140,120,120,0x50);
+                        signals.OnReorder(desktop,Native.OBJID_CLIENT);
+                        Check(Above(a) && IsWindowVisible(hwnd) && Bounds()==testGap,
+                            "adjacent overflow does not prevent restoring the overlay over the taskbar");
                     }
                     finally { DestroyWindow(normal); DestroyWindow(full); DestroyWindow(small); DestroyWindow(shellPopup); }
                 }

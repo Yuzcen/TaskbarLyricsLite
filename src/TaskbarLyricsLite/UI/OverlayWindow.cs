@@ -28,12 +28,8 @@ public sealed class OverlayWindow : IDisposable
     private float _scale = 1f;
     private Bitmap? _bitmap;
     private Graphics? _graphics;
-    private IntPtr _dibDc;
-    private IntPtr _dibBitmap;
-    private IntPtr _dibOld;
-    private IntPtr _dibBits;
-    private int _dibW;
-    private int _dibH;
+    private readonly LayeredBitmap _dib = new();
+    private readonly TaskbarSurface _surface = new();
     private byte[]? _rowBuffer;
     private bool _visible;
     private bool _suppressed;
@@ -45,7 +41,8 @@ public sealed class OverlayWindow : IDisposable
     private long _contentSetTick;
     private int _direction = 1;
     private bool _updateErrorLogged;
-    private IntPtr _cachedTaskbar;
+    private TaskbarLayoutInfo _layout = new();
+    private bool _mirroring;
 
     public OverlayWindow(AppSettings settings)
     {
@@ -151,9 +148,30 @@ public sealed class OverlayWindow : IDisposable
     internal void SetLayout(TaskbarLayoutInfo layout)
     {
         if (_disposed) return;
-        // 只用任务栏句柄核对窗口层级。跨线程设置 owner 会让两边的输入队列关联。
-        _cachedTaskbar = layout.TaskbarHwnd;
+        var changed = _layout.TaskbarHwnd != layout.TaskbarHwnd;
+        _layout = layout;
         SetBounds(layout.GapRect ?? Rectangle.Empty, (float)layout.Scale);
+        UpdateSurface(changed);
+    }
+
+    // 主窗口始终留在任务栏空档内。任务栏被系统提升时，只切换同一位置的像素副本。
+    private void UpdateSurface(bool changed = false)
+    {
+        if (!_visible || !ShouldShow) return;
+        var raised = TaskbarLayout.IsInSystemBand(_layout.TaskbarHwnd);
+        if (changed || raised != _mirroring)
+        {
+            _mirroring = raised;
+            PublishSurface();
+            if (!raised && !changed) LayoutEnvironmentChanged?.Invoke();
+        }
+    }
+
+    private void PublishSurface()
+    {
+        var parent = _layout.TaskbarHwnd;
+        if (_layout.MonitorRect.IsEmpty || !_layout.TaskbarRect.Contains(_bounds)) parent = IntPtr.Zero;
+        _surface.Submit(parent, _bounds, parent != IntPtr.Zero && _mirroring ? _dib.Bits : IntPtr.Zero);
     }
 
     public void SetBounds(Rectangle bounds, float scale)
@@ -244,7 +262,8 @@ public sealed class OverlayWindow : IDisposable
     {
         _hwnd = IntPtr.Zero;
         _visible = false;
-        _cachedTaskbar = IntPtr.Zero;
+        _mirroring = false;
+        _surface.Submit(IntPtr.Zero, default, IntPtr.Zero);
         _animating = false;
     }
 
@@ -262,6 +281,7 @@ public sealed class OverlayWindow : IDisposable
             if (_hwnd == IntPtr.Zero) return;
         }
 
+        UpdateSurface();
         // A native hide does not modify our cached _visible flag.
         // Reconcile actual visibility even if lyrics and layout haven't changed.
         if (!ShouldShow)
@@ -275,9 +295,8 @@ public sealed class OverlayWindow : IDisposable
             if (!_visible) return;
         }
 
-        var taskbar = _cachedTaskbar;
-        // 系统弹窗可能同时把任务栏带到上方。等待弹窗关闭后再修正，避免盖住弹窗。
-        if (foreground != IntPtr.Zero && foreground != taskbar && IsShellPopup(foreground, taskbar)) return;
+        var taskbar = _layout.TaskbarHwnd;
+        if (_mirroring || PopupCoversLyrics(foreground, taskbar)) return;
         if ((WindowNative.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64() & Native.WS_EX_TOPMOST) == 0)
         {
             ReassertTopmost();
@@ -294,12 +313,17 @@ public sealed class OverlayWindow : IDisposable
     // Explorer 可能在前台通知之后才抬高任务栏。只修正实际遮挡，避免与其它置顶程序争抢层级。
     internal void OnDesktopReordered(IntPtr foreground)
     {
-        var taskbar = _cachedTaskbar;
+        var taskbar = _layout.TaskbarHwnd;
         if (_disposed || !_visible || !ShouldShow || taskbar == IntPtr.Zero) return;
-        if (!IsBelow(taskbar, IntPtr.Zero)) return;
-        if (foreground != IntPtr.Zero && foreground != taskbar && IsShellPopup(foreground, taskbar)) return;
+        UpdateSurface();
+        if (_mirroring || !IsBelow(taskbar, IntPtr.Zero) || PopupCoversLyrics(foreground, taskbar)) return;
         ReassertTopmost();
     }
+
+    private bool PopupCoversLyrics(IntPtr foreground, IntPtr taskbar) =>
+        foreground != IntPtr.Zero && foreground != taskbar && IsShellPopup(foreground, taskbar) &&
+        Native.IsWindowVisible(foreground) && Native.GetWindowRect(foreground, out var rect) &&
+        rect.ToRectangle().IntersectsWith(_bounds);
 
     private bool IsBelow(IntPtr taskbar, IntPtr app)
     {
@@ -340,6 +364,8 @@ public sealed class OverlayWindow : IDisposable
         {
             Native.ShowWindow(_hwnd, Native.SW_HIDE);
             _visible = false;
+            _mirroring = false;
+            _surface.Submit(IntPtr.Zero, default, IntPtr.Zero);
         }
 
         UpdateTimer();
@@ -347,11 +373,7 @@ public sealed class OverlayWindow : IDisposable
 
     private void EnsureBuffers(int width, int height)
     {
-        if (_graphics != null && _bitmap != null && _bitmap.Width == width && _bitmap.Height == height)
-        {
-            EnsureDib(width, height);
-            return;
-        }
+        if (_graphics != null && _bitmap != null && _bitmap.Width == width && _bitmap.Height == height) return;
         _graphics?.Dispose();
         _bitmap?.Dispose();
         _bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
@@ -360,65 +382,6 @@ public sealed class OverlayWindow : IDisposable
         _graphics.PageUnit = GraphicsUnit.Pixel;
         _graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
         _graphics.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
-        EnsureDib(width, height);
-    }
-
-    /// <summary>
-    /// UpdateLayeredWindow 需要一个带 alpha 的 32bpp 设备无关位图。
-    /// 不能直接把 GDI+ 位图的 GetHdc() 交给它（不同版本下 alpha 可能被丢弃导致窗口全透明），
-    /// 所以单独创建 top-down DIB Section，再把预乘 BGRA 像素逐行拷进去。
-    /// </summary>
-    private void EnsureDib(int width, int height)
-    {
-        if (_dibDc != IntPtr.Zero && _dibW == width && _dibH == height) return;
-        ReleaseDib();
-
-        _dibDc = Native.CreateCompatibleDC(IntPtr.Zero);
-        if (_dibDc == IntPtr.Zero)
-        {
-            Log.Warn("CreateCompatibleDC 失败: Win32 错误 " + Marshal.GetLastWin32Error());
-            return;
-        }
-
-        var bmi = new Native.BITMAPINFO
-        {
-            bmiHeader = new Native.BITMAPINFOHEADER
-            {
-                biSize = Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
-                biWidth = width,
-                biHeight = -height, // top-down
-                biPlanes = 1,
-                biBitCount = 32,
-                biCompression = 0, // BI_RGB
-                biSizeImage = width * height * 4,
-            },
-        };
-        _dibBitmap = Native.CreateDIBSection(_dibDc, ref bmi, 0, out _dibBits, IntPtr.Zero, 0);
-        if (_dibBitmap == IntPtr.Zero || _dibBits == IntPtr.Zero)
-        {
-            Log.Warn("CreateDIBSection 失败: Win32 错误 " + Marshal.GetLastWin32Error());
-            ReleaseDib();
-            return;
-        }
-
-        _dibOld = Native.SelectObject(_dibDc, _dibBitmap);
-        _dibW = width;
-        _dibH = height;
-        _rowBuffer = new byte[width * 4];
-    }
-
-    private void ReleaseDib()
-    {
-        if (_dibDc != IntPtr.Zero)
-        {
-            if (_dibOld != IntPtr.Zero) Native.SelectObject(_dibDc, _dibOld);
-            if (_dibBitmap != IntPtr.Zero) Native.DeleteObject(_dibBitmap);
-            Native.DeleteDC(_dibDc);
-        }
-
-        _dibDc = _dibBitmap = _dibOld = _dibBits = IntPtr.Zero;
-        _dibW = _dibH = 0;
-        _rowBuffer = null;
     }
 
     private bool NeedsMarquee()
@@ -480,7 +443,6 @@ public sealed class OverlayWindow : IDisposable
         EnsureBuffers(width, height);
         var g = _graphics!;
         g.Clear(Color.Transparent);
-
         var now = NowMs();
         float prevOpacity = 0f, curOpacity = 1f, prevOffset = 0f, curOffset = 0f;
         if (_animating)
@@ -519,19 +481,24 @@ public sealed class OverlayWindow : IDisposable
 
     private void PushToScreen(int width, int height)
     {
-        if (_bitmap == null || _dibDc == IntPtr.Zero || _dibBits == IntPtr.Zero || _rowBuffer == null) return;
+        if (_bitmap == null || !_dib.Ensure(width, height))
+        {
+            if (!_updateErrorLogged) Log.Warn("无法创建歌词位图");
+            _updateErrorLogged = true;
+            return;
+        }
 
         // 把 GDI+ 渲染出的预乘 BGRA 位图拷入 DIB Section
         var data = _bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try
         {
             var rowBytes = width * 4;
-            if (_rowBuffer.Length < rowBytes) _rowBuffer = new byte[rowBytes];
+            if (_rowBuffer == null || _rowBuffer.Length < rowBytes) _rowBuffer = new byte[rowBytes];
             for (var y = 0; y < height; y++)
             {
                 var src = IntPtr.Add(data.Scan0, y * data.Stride);
                 Marshal.Copy(src, _rowBuffer, 0, rowBytes);
-                Marshal.Copy(_rowBuffer, 0, IntPtr.Add(_dibBits, y * rowBytes), rowBytes);
+                Marshal.Copy(_rowBuffer, 0, IntPtr.Add(_dib.Bits, y * rowBytes), rowBytes);
             }
         }
         finally
@@ -539,17 +506,8 @@ public sealed class OverlayWindow : IDisposable
             _bitmap.UnlockBits(data);
         }
 
-        var size = new Native.SIZE { Cx = width, Cy = height };
-        var src2 = new Native.POINT { X = 0, Y = 0 };
-        var blend = new Native.BLENDFUNCTION
-        {
-            BlendOp = Native.AC_SRC_OVER,
-            BlendFlags = 0,
-            SourceConstantAlpha = 255,
-            AlphaFormat = Native.AC_SRC_ALPHA,
-        };
-
-        if (!Native.UpdateLayeredWindow(_hwnd, IntPtr.Zero, IntPtr.Zero, ref size, _dibDc, ref src2, 0, ref blend, Native.ULW_ALPHA))
+        PublishSurface();
+        if (!_dib.Present(_hwnd))
         {
             if (!_updateErrorLogged)
             {
@@ -580,7 +538,8 @@ public sealed class OverlayWindow : IDisposable
             _hwnd = IntPtr.Zero;
         }
 
-        ReleaseDib();
+        _surface.Dispose();
+        _dib.Dispose();
         _graphics?.Dispose();
         _bitmap?.Dispose();
         _style?.Dispose();

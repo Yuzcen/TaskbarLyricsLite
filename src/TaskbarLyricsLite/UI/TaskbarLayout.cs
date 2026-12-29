@@ -27,6 +27,38 @@ public static class TaskbarLayout
 
     public static TaskbarLayoutInfo Detect() => Detect(null, true, true);
 
+    // 只读比较，绝不改变系统窗口的层级。部分 Windows 版本不导出此入口。
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    private static bool _bandUnavailable;
+
+    internal static bool IsInSystemBand(IntPtr window)
+    {
+        if (_bandUnavailable || window == IntPtr.Zero) return false;
+        try
+        {
+            // 默认桌面为 0/1。打开开始菜单或通知区域时，Explorer 可将任务栏提升到系统专用层。
+            return GetWindowBand(window, out var band) && band > 1;
+        }
+        catch (EntryPointNotFoundException) { _bandUnavailable = true; return false; }
+    }
+
+    private static IntPtr VisibleOverflow()
+    {
+        var popup = Native.FindWindow("TopLevelWindowForOverflowXamlIsland", null);
+        if (popup == IntPtr.Zero || !Native.IsWindowVisible(popup))
+            popup = Native.FindWindow("NotifyIconOverflowWindow", null);
+        return popup != IntPtr.Zero && Native.IsWindowVisible(popup) ? popup : IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    // 拖动折叠区图标期间不读取重排中的控件，松开后按新的图标边界定位。
+    private static bool TrayDragActive() =>
+        (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1) & 0x8000) != 0 &&
+        VisibleOverflow() != IntPtr.Zero;
+
     internal static TaskbarLayoutInfo Detect(TaskbarLayoutInfo? previous, bool preferCenter, bool autoAvoid)
     {
         // UI Automation returns physical pixels. Force the same coordinate space for Win32 screen
@@ -74,6 +106,8 @@ public static class TaskbarLayout
 
         var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar && previous.MonitorRect == monitorRect &&
             previous.Scale == scale && previous.PreferCenter == preferCenter && previous.AutoAvoid == autoAvoid ? previous.GapRect : null;
+        // 面板展开期间只复用同一任务栏、同一屏幕及 DPI 的测量，避免反复查询正在重排的 Explorer。
+        if (previousGap.HasValue && (IsInSystemBand(hwnd) || TrayDragActive()) && GeometryStable()) return previous!;
         var tray = VisibleChildRect(hwnd, "TrayNotifyWnd", bar);
         List<Rectangle>? controls = null;
         try
@@ -173,6 +207,10 @@ public static class TaskbarLayout
             Native.IsIconic(window)) return false;
         var className = Native.ClassNameOf(window);
         if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
+
+        // 开始菜单和搜索有时报告整个屏幕为窗口边界。仍要对普通桌面层的全屏应用生效。
+        if (className is ("Windows.UI.Core.CoreWindow" or "Xaml_WindowedPopupClass" or
+            "TopLevelWindowForOverflowXamlIsland" or "NotifyIconOverflowWindow") && IsInSystemBand(window)) return false;
 
         // Ordinary maximized windows can cover rcMonitor by their *invisible* borders, or when
         // auto-hide makes rcWork equal rcMonitor. A framed window is not a fullscreen presentation.
