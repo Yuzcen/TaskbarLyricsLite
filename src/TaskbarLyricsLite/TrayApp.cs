@@ -263,7 +263,11 @@ public sealed class TrayApp : ApplicationContext
             form.ManualCheckStarted += () => ScheduleUpdateCheck(DailyInterval);
             _editSession = session;
             _webSettingsForm = form;
-            form.FormClosed += (_, _) => ReleaseWebSettings(form);
+            form.FormClosed += (_, _) =>
+            {
+                ReleaseWebSettings(form);
+                if (form.ExitRequested) ExitApplication();
+            };
             form.Disposed += (_, _) => ReleaseWebSettings(form);
             form.RuntimeFailed += () =>
             {
@@ -321,8 +325,9 @@ public sealed class TrayApp : ApplicationContext
     {
         if (_webSettingsForm is { IsDisposed: false } form)
         {
-            form.Close();
-            if (!form.IsDisposed) return; // unfinished settings: user chose cancel
+            // 退出确认异步完成，仅在设置窗口真正关闭后继续退出。
+            form.RequestExit();
+            return;
         }
         _autoCheck?.Cancel();
         _updateTimer.Dispose();

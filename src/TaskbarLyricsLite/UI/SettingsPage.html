@@ -503,7 +503,7 @@ html.reduce-motion .app.compact-nav .tab,html.reduce-motion .app.compact-nav .na
 .page-surface .panel{animation:none!important}
 #content{
  min-width:0;min-height:0;padding:3px 26px 14px;
- overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+ overflow-y:auto;overflow-x:hidden;overscroll-behavior:none;
 }
 .app.dirty #content{padding-bottom:var(--change-float-space,80px);scroll-padding-bottom:var(--change-float-space,80px)}
 .app.compact-nav .tab-label{font-size:12px}
@@ -562,8 +562,13 @@ html.reduce-motion .app.compact-nav .tab,html.reduce-motion .app.compact-nav .na
 .page-surface{grid-template-rows:auto minmax(0,1fr)}
 .page-top{padding-top:8px}
 .page-top .preview{margin-bottom:10px}
-#content{position:relative;scroll-behavior:auto;padding-top:6px;padding-bottom:max(14px,var(--section-tail,14px))}
-.app.dirty #content{padding-bottom:max(var(--section-tail,14px),var(--change-float-space,80px))}
+#content{position:relative;scroll-behavior:auto;padding-top:6px}
+#end-hint{
+ position:absolute;bottom:10px;left:50%;transform:translateX(-50%);pointer-events:none;
+ padding:5px 14px;white-space:nowrap;border:1px solid #42526b;border-radius:16px;
+ background:#222f43;color:#c6d8ff;font-size:12px;line-height:18px;z-index:5
+}
+.app.dirty #end-hint{bottom:var(--change-float-space,80px)}
 .settings-section{display:flex;flex-direction:column;gap:12px;margin:0 0 29px;min-width:0;scroll-margin-top:6px;animation:none!important}
 .settings-section:last-child{margin-bottom:0}
 .section-heading{margin:1px 0 2px;min-width:0}
@@ -945,7 +950,7 @@ body.window-maximized .resize-grip{display:none}
 /* Release history is part of the settings document and follows its theme. */
 #releases{width:min(790px,94vw);height:min(628px,91vh);max-width:none;max-height:none;padding:0;margin:auto;color:var(--text);background:var(--base);border:1px solid #39414c;border-radius:12px;box-shadow:0 18px 55px #0007;overflow:hidden}
 #releases[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
-#releases::backdrop{background:rgb(5 8 13 / 68%)}
+dialog::backdrop{background:rgb(5 8 13 / 55%);backdrop-filter:blur(7px)}
 .release-top,.release-actions{display:flex;align-items:center;gap:10px;padding:15px 21px}
 .release-top{border-bottom:1px solid var(--rule)}
 .release-top>svg{color:var(--accent)}
@@ -1001,7 +1006,17 @@ body.window-maximized .resize-grip{display:none}
 @media(max-height:465px){#releases{height:97vh}.release-top,.release-actions{padding-block:5px}.release-actions .btn{padding:4px 10px;min-height:28px}}
 #updateOffer{margin:auto;padding:0;width:min(585px,94vw);max-width:none;max-height:90vh;background:var(--base);color:var(--text);border:1px solid #39414c;border-radius:12px;box-shadow:0 18px 55px #0007;overflow:hidden}
 #updateOffer[open]{display:flex;flex-direction:column}
-#updateOffer::backdrop{background:rgb(5 8 13 / 68%)}
+#unsaved{width:min(414px,94vw);margin:auto;padding:0;max-height:92vh;color:var(--text);background:var(--base);border:1px solid #39414c;border-radius:12px;box-shadow:0 18px 55px #0007}
+#unsaved .update-intro{padding:23px 21px;align-items:flex-start}
+#unsaved svg{flex:none}
+#unsaved h2{font-size:17px;line-height:1.4;margin:0}
+#unsaved p{margin:6px 0 0;font-size:13px;color:var(--sub);line-height:1.65}
+#unsaved .update-actions{padding:14px 18px;gap:8px}
+#unsaved .btn{padding:7px 13px}
+#discardClose{margin-right:auto}
+#closeProblem{padding:0 21px 15px;overflow-wrap:anywhere;color:#ffaba8;font-size:13px}
+#closeProblem:empty{display:none}
+@media(max-width:395px){#unsaved .update-actions{padding:12px;gap:5px}#unsaved .btn{font-size:12px;padding:7px 8px}}
 .update-intro{display:flex;align-items:center;gap:15px;padding:21px 24px;border-bottom:1px solid var(--rule)}
 .update-intro svg{color:var(--accent);background:#25334d;border-radius:12px;padding:11px;flex:none}
 #updateTitle{font-size:19px;margin:0;font-weight:600}
@@ -1028,6 +1043,18 @@ body.window-maximized .resize-grip{display:none}
 <div class="row"><div class="row-label"><span class="name">版本历史</span><span class="desc">查看各版本的发布说明</span></div><button class="btn control" id="changelog">更新日志</button></div></section>
 <section class="setting-card"><p class="group">设置维护</p><div class="row"><div class="row-label"><span class="name">日志文件</span><span class="desc">查看程序运行记录</span></div><button class="btn control" id="logs">打开日志</button></div><div class="row"><div class="row-label"><span class="name">恢复默认设置</span><span class="desc">恢复设置时保留开机自启状态</span></div><button class="btn control" id="reset">恢复默认</button></div></section></section></main><div class="scroll-track" id="scroll-track" hidden><div class="scroll-thumb" id="scroll-thumb" role="scrollbar" tabindex="0" aria-label="设置内容滚动条" aria-controls="content" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></div></div></div><div id="change-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div><footer id="changes" role="region" aria-label="设置更改" aria-hidden="true" inert><span class="change-status">设置已修改</span><div class="actions"><button class="btn" id="revert">撤销更改</button><button class="btn primary" id="done">完成</button></div></footer></section></div></div>
 <div class="toast" id="toast" role="status"></div><div id="host-loading" role="status">正在读取本地设置</div>
+<dialog id="unsaved" aria-labelledby="closeTitle" aria-describedby="closeDetail">
+ <div class="update-intro">
+  <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-8h10v8"/></svg>
+  <div><h2 id="closeTitle">保存设置更改？</h2><p id="closeDetail">选择“不保存”将恢复上次保存的设置。</p></div>
+ </div>
+ <div id="closeProblem" role="alert"></div>
+ <div class="update-actions">
+  <button class="btn" id="discardClose">不保存</button>
+  <button class="btn" id="cancelClose" autofocus>继续编辑</button>
+  <button class="btn primary" id="saveClose">保存并关闭</button>
+ </div>
+</dialog>
 <dialog id="updateOffer" aria-labelledby="updateTitle" aria-describedby="updateMeta">
  <div class="update-intro">
   <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
@@ -1066,7 +1093,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
 
  const pageSurface=$("page-surface"),pageMedia=matchMedia("(prefers-reduced-motion: reduce)");
  let reducedMotion=false;
- let scrollJob=null,scrollEpoch=0,spyFrame=0,lastSpyTop=0,tailFrame=0;
+ let scrollJob=null,spyFrame=0;
  let programMode=false,savedLyricsScroll=0,savedLyricsActive=0,savedProgramScroll=0,subpageMotion=null;
  const settingsButton=$("tab-settings"),lyricsStack=$("lyrics-stack"),programPanel=$("panel-settings");
  function selectSection(i,focus=false){
@@ -1084,7 +1111,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   return Math.max(0,scrollContent.scrollTop+r.top-port.top-6);
  }
  function stopSectionScroll(){
-  ++scrollEpoch;
+  resetEndHint();
   if(scrollJob?.frame)cancelAnimationFrame(scrollJob.frame);
   scrollJob=null;
  }
@@ -1092,30 +1119,25 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   spyFrame=0;
   if(programMode)return;
   const y=scrollContent.scrollTop,max=Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight);
-  if(scrollJob){lastSpyTop=y;return}
+  if(scrollJob&&!scrollJob.wheel)return;
   const probe=Math.min(72,Math.max(16,scrollContent.clientHeight*.20));
   let candidate=0;
   for(let i=1;i<panels.length;i++)if(y+probe>=sectionOffset(i))candidate=i;
-  if(y<=1)candidate=0;else if(y>=max-1)candidate=panels.length-1;
+  if(y<=1)candidate=0;
+  else if(y>=max-2){
+   // On tall windows multiple section links can resolve to the same scroll limit.
+   candidate=active>0&&sectionOffset(active)>=max-2?active:panels.length-1;
+  }
   else if(!force&&candidate!==active){
    const boundary=candidate>active?sectionOffset(candidate):sectionOffset(active);
    if(Math.abs(y+probe-boundary)<8)candidate=active;
   }
-  lastSpyTop=y;
   if(candidate!==active)selectSection(candidate);
  }
  function queueSectionSpy(force=false){
   if(force){if(spyFrame)cancelAnimationFrame(spyFrame);updateSectionSpy(true);return}
   if(!spyFrame)spyFrame=requestAnimationFrame(()=>updateSectionSpy(false));
  }
- function measureSectionTail(){
-  tailFrame=0;
-  const desired=programMode?14:Math.max(14,Math.ceil(scrollContent.clientHeight-panels.at(-1).getBoundingClientRect().height-5));
-  const value=desired+"px";
-  if(scrollContent.style.getPropertyValue("--section-tail")!==value)scrollContent.style.setProperty("--section-tail",value);
-  queueScrollThumb();queueSectionSpy();
- }
- function queueSectionTail(){if(!tailFrame)tailFrame=requestAnimationFrame(measureSectionTail)}
 
  function animateSubpage(target){
   if(subpageMotion){subpageMotion.cancel();subpageMotion=null}
@@ -1128,7 +1150,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   closeCurrentSelect(true);stopSectionScroll();
   savedProgramScroll=scrollContent.scrollTop;programMode=false;
   $("app").classList.remove("program-mode");programPanel.hidden=true;lyricsStack.hidden=false;
-  selectSection(savedLyricsActive);measureSectionTail();void scrollContent.scrollHeight;scrollContent.scrollTop=savedLyricsScroll;
+  selectSection(savedLyricsActive);scrollContent.scrollTop=savedLyricsScroll;
   queueScrollThumb();queueSectionSpy(true);animateSubpage(lyricsStack);
  }
  function toggleProgram(){
@@ -1138,7 +1160,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   tabs.forEach((b,j)=>{b.removeAttribute("aria-current");b.tabIndex=j===savedLyricsActive?0:-1});
   settingsButton.setAttribute("aria-current","location");
   $("app").classList.add("program-mode");lyricsStack.hidden=true;programPanel.hidden=false;
-  measureSectionTail();scrollContent.scrollTop=savedProgramScroll;
+  scrollContent.scrollTop=savedProgramScroll;
   queueScrollThumb();animateSubpage(programPanel);settingsButton.focus({preventScroll:true});
  }
  settingsButton.addEventListener("click",toggleProgram);
@@ -1147,21 +1169,29 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   const wasProgram=programMode,oldActive=savedLyricsActive;
   if(wasProgram)returnLyrics();
   if(wasProgram&&i===oldActive){if(focus)tabs[i].focus({preventScroll:true});return}
-  stopSectionScroll();selectSection(i,focus);
+  selectSection(i,focus);
+  scrollToPosition(Math.min(sectionOffset(i),scrollLimit()));
+ }
+ function scrollLimit(){return Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight)}
+ function scrollToPosition(target,wheel=false){
+  stopSectionScroll();
   const start=scrollContent.scrollTop;
-  const target=Math.min(sectionOffset(i),Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight));
-  const delta=target-start,token=++scrollEpoch;
-  if(reducedMotion||Math.abs(delta)<1){scrollContent.scrollTop=target;queueSectionSpy(true);return}
-  const duration=Math.min(365,Math.max(200,155+Math.abs(delta)*.12)),begin=performance.now();
-  scrollJob={token,target,frame:0};
+  const delta=target-start;
+  const finish=()=>{
+   const pull=scrollJob?.pull;
+   scrollContent.scrollTop=target;scrollJob=null;queueSectionSpy(true);
+   if(pull&&scrollContent.scrollTop>=scrollLimit()-2)showEndHint();
+  };
+  if(reducedMotion||Math.abs(delta)<1){finish();return}
+  const duration=wheel?180:Math.min(365,Math.max(200,155+Math.abs(delta)*.12)),begin=performance.now();
+  scrollJob={target,wheel,frame:0};
   const tick=now=>{
-   if(!scrollJob||scrollJob.token!==token)return;
    const t=Math.min(1,Math.max(0,(now-begin)/duration));
    // Continuous ease-out. Rapid retargeting starts at the actual current scroll.
    const eased=1-Math.pow(1-t,3);
    scrollContent.scrollTop=start+delta*eased;
    if(t<1)scrollJob.frame=requestAnimationFrame(tick);
-   else{scrollContent.scrollTop=target;scrollJob=null;queueSectionSpy(true)}
+   else finish();
   };
   scrollJob.frame=requestAnimationFrame(tick);
  }
@@ -1171,6 +1201,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   reducedMotion=reduce;
   document.documentElement.classList.toggle("reduce-motion",reduce);
   if(!reduce)return;
+  resetEndHint();
   if(scrollJob){const target=scrollJob.target;stopSectionScroll();scrollContent.scrollTop=target;queueSectionSpy(true)}
   if(subpageMotion){subpageMotion.cancel();subpageMotion=null}
   q(".switch").forEach(stopSwitch);
@@ -1187,7 +1218,17 @@ function effective(){return state.AutoAvoid?state.Alignment:"Center"}
 function syncDirty(){
  const changed=Object.keys(defaults).some(k=>state[k]!==confirmed[k]),bar=$("changes");
  if(!changed&&bar.contains(document.activeElement))(programMode?settingsButton:tabs[active]).focus();
- const wasDirty=$("app").classList.contains("dirty");$("app").classList.toggle("dirty",changed);bar.inert=!changed;bar.setAttribute("aria-hidden",String(!changed));if(changed!==wasDirty){changeAnnounce.textContent=changed?"设置已修改":"";queueChangeFloat();if(changed)requestAnimationFrame(ensureFocusedChangeSpace)}
+ const wasDirty=$("app").classList.contains("dirty");
+ const keepEnd=changed&&!wasDirty&&scrollContent.scrollTop>0&&scrollContent.scrollTop>=scrollLimit()-2;
+ $("app").classList.toggle("dirty",changed);bar.inert=!changed;bar.setAttribute("aria-hidden",String(!changed));
+ if(changed!==wasDirty){
+  changeAnnounce.textContent=changed?"设置已修改":"";
+  queueChangeFloat();
+  if(changed)requestAnimationFrame(()=>{
+   if(keepEnd&&!scrollJob)scrollContent.scrollTop=scrollLimit();
+   ensureFocusedChangeSpace();
+  });
+ }
 }
 function sync(){
  syncMotion();
@@ -1377,7 +1418,27 @@ function command(type){
  try{post(type)}catch{tell("操作无法完成 请重试")}
 }
 $("reset").addEventListener("click",()=>requestAction("reset"));
-const releases=$("releases"),versions=$("releaseVersions"),notes=$("releaseNotes");
+const releases=$("releases"),versions=$("releaseVersions"),notes=$("releaseNotes"),unsaved=$("unsaved");
+function showDialog(dialog){
+ closeCurrentSelect(true);stopSectionScroll();
+ if(!dialog.open)dialog.showModal();
+}
+function confirmClose(exiting){
+ $("closeTitle").textContent=exiting?"退出前保存设置？":"保存设置更改？";
+ $("saveClose").textContent=exiting?"保存并退出":"保存并关闭";
+ $("closeProblem").textContent="";
+ showDialog(unsaved);
+}
+function closeDecision(choice){
+ if(!unsaved.open||unsaved.hasAttribute("aria-busy"))return;
+ if(choice==="cancel")unsaved.close();
+ else unsaved.setAttribute("aria-busy","true");
+ post("closeDecision",{choice});
+}
+$("saveClose").addEventListener("click",()=>closeDecision("save"));
+$("discardClose").addEventListener("click",()=>closeDecision("discard"));
+$("cancelClose").addEventListener("click",()=>closeDecision("cancel"));
+unsaved.addEventListener("cancel",e=>{e.preventDefault();closeDecision("cancel")});
 let selectedRelease="",releaseFocus=null;
 function releaseText(tag,text){
  const el=document.createElement(tag);el.textContent=text;return el;
@@ -1447,7 +1508,7 @@ function openReleases(){
  selectedRelease="";
  versions.replaceChildren();
  $("releaseHeading").replaceChildren();
- releases.showModal();
+ showDialog(releases);
  reloadReleases();
 }
 const checkButton=$("checkUpdates"),offer=$("updateOffer");
@@ -1457,12 +1518,12 @@ function handleUpdate(m){
  checkButton.textContent="检查更新";
  if(m.type==="updateResult"){tell(m.message);return}
  if(m.type==="updateError"){$("updateProblem").textContent=m.message;return}
- if(releases.open){waitingOffer=m;return}
+ if(releases.open||unsaved.open){waitingOffer=m;return}
  $("updateTitle").textContent="发现新版本 "+m.tag;
  $("updateMeta").textContent="当前版本 v"+m.current+(m.date?"  ·  发布于 "+m.date:"");
  $("updateProblem").textContent="";
  renderNotes(m.html,$("updateNotes"));
- if(!offer.open)offer.showModal();
+ showDialog(offer);
  $("updateNotes").scrollTop=0;
 }
 checkButton.addEventListener("click",()=>{
@@ -1478,10 +1539,14 @@ $("changelog").addEventListener("click",openReleases);
 $("releaseRetry").addEventListener("click",()=>reloadReleases(true));
 $("releaseOpen").addEventListener("click",()=>post("openRelease",{tag:selectedRelease}));
 $("releaseClose").addEventListener("click",()=>releases.close());
+function resumeOffer(){
+ if(waitingOffer&&!releases.open&&!unsaved.open){const next=waitingOffer;waitingOffer=null;handleUpdate(next)}
+}
+unsaved.addEventListener("close",resumeOffer);
 releases.addEventListener("close",()=>{
  command("cancelReleases");
  releaseFocus?.focus({preventScroll:true});
- if(waitingOffer){const next=waitingOffer;waitingOffer=null;handleUpdate(next)}
+ resumeOffer();
 });
 $("logs").addEventListener("click",()=>command("logs"));
 $("revert").addEventListener("click",()=>requestAction("revert"));
@@ -1512,6 +1577,10 @@ titleArea.addEventListener("dblclick",e=>{
  if(e.target===titleArea){e.preventDefault();command("maximize")}
 });
 document.addEventListener("keydown",e=>{
+ if(unsaved.open){
+  if(e.key==="Escape"){e.preventDefault();closeDecision("cancel")}
+  return;
+ }
  if(offer.open||releases.open){
   if(e.key==="Escape"&&!e.defaultPrevented){e.preventDefault();(offer.open?offer:releases).close()}
   return;
@@ -1787,10 +1856,10 @@ q(".setting-card,.preview").forEach(card=>{
  function measureChangeFloat(){
   changeFloatFrame=0;
   const isDirty=$("app").classList.contains("dirty");
-  if(!isDirty){scrollContent.style.removeProperty("--change-float-space");queueScrollThumb();return}
+  if(!isDirty){pageSurface.style.removeProperty("--change-float-space");queueScrollThumb();return}
   const bottom=parseFloat(getComputedStyle(changeFloat).bottom)||0;
   const space=Math.ceil(changeFloat.offsetHeight+bottom+8);
-  scrollContent.style.setProperty("--change-float-space",space+"px");
+  pageSurface.style.setProperty("--change-float-space",space+"px");
   queueScrollThumb();
  }
  function queueChangeFloat(){
@@ -1800,7 +1869,7 @@ q(".setting-card,.preview").forEach(card=>{
   if(!$("app").classList.contains("dirty"))return;
   const e=document.activeElement;if(!scrollContent.contains(e)||e===scrollContent)return;
   const r=e.getBoundingClientRect(),p=changeFloat.getBoundingClientRect(),c=scrollContent.getBoundingClientRect();
-  const safeTop=c.bottom-(parseFloat(scrollContent.style.getPropertyValue("--change-float-space"))||80);
+  const safeTop=c.bottom-(parseFloat(pageSurface.style.getPropertyValue("--change-float-space"))||80);
   // Only move focus that would be visually covered by the independent prompt.
   if(r.right>p.left&&r.left<p.right&&r.bottom>safeTop){
    scrollContent.scrollTop+=Math.ceil(r.bottom-safeTop);
@@ -1813,12 +1882,57 @@ q(".setting-card,.preview").forEach(card=>{
  // Direct input always wins over programmatic navigation, but a setting's own
  // slider wheel and the dropdown's list wheel retain their independent meaning.
  scrollContent.addEventListener("scroll",()=>queueSectionSpy(),{passive:true});
+ // Only move the visible cards during the rebound. The scroll range never changes.
+ const endHint=document.createElement("div");
+ endHint.id="end-hint";endHint.hidden=true;endHint.setAttribute("role","status");
+ endHint.textContent="已经到底啦 ♪";pageSurface.append(endHint);
+ let rebound=null,hintTimer=0,lastWheel=0,pressure=0;
+ function resetEndHint(){
+  clearTimeout(hintTimer);endHint.hidden=true;pressure=0;
+  rebound?.cancel();rebound=null;
+  endHint.getAnimations().forEach(a=>a.cancel());
+ }
+ function showEndHint(){
+  if(!endHint.hidden)return;
+  endHint.hidden=false;
+  if(!reducedMotion){
+   const options={duration:900,easing:"linear"};
+   rebound=(programMode?programPanel:lyricsStack).animate([
+    {transform:"translateY(0)",easing:"cubic-bezier(.18,.78,.26,1)"},
+    {transform:"translateY(-48px)",offset:.2},
+    {transform:"translateY(-48px)",offset:.68,easing:"cubic-bezier(.2,.7,.3,1)"},
+    {transform:"translateY(0)"}
+   ],options);
+   endHint.animate([{opacity:0},{opacity:1,offset:.18},{opacity:1,offset:.64},{opacity:0,offset:.76},{opacity:0}],options);
+  }
+  hintTimer=setTimeout(resetEndHint,900);
+ }
  scrollContent.addEventListener("wheel",e=>{
-  if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.target.closest(".select-pop"))return;
-  if(scrollJob)stopSectionScroll();
- },{passive:true});
+  if(!e.cancelable||e.defaultPrevented||!e.deltaY||e.ctrlKey||e.metaKey||e.shiftKey||
+     e.target.closest(".select-pop")||scrollDrag||document.querySelector("dialog[open]"))return;
+  e.preventDefault();
+  const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?scrollContent.clientHeight:1);
+  const max=scrollLimit(),now=performance.now();
+  if(now-lastWheel>240||delta<0)pressure=0;
+  lastWheel=now;
+  const current=scrollContent.scrollTop;
+  const base=scrollJob?.wheel&&(scrollJob.target-current)*delta>=0?scrollJob.target:current;
+  const target=Math.min(max,Math.max(0,base+delta));
+  if(delta>0&&base>=max-2&&(!scrollJob||(scrollJob.wheel&&scrollJob.target>=max-2))){
+   pressure+=delta;
+   if(pressure>=36){
+    if(scrollJob?.wheel)scrollJob.pull=true;
+    else{
+     if(!programMode&&max>0)selectSection(panels.length-1);
+     showEndHint();
+    }
+   }
+   return;
+  }
+  scrollToPosition(target,true);
+ },{passive:false});
  scrollContent.addEventListener("pointerdown",e=>{
-  if(scrollJob&&!e.target.closest(".select-pop")){stopSectionScroll();queueSectionSpy(true)}
+  if((scrollJob||!endHint.hidden)&&!e.target.closest(".select-pop")){stopSectionScroll();queueSectionSpy(true)}
  },{passive:true});
  scrollContent.addEventListener("keydown",e=>{
   if(!scrollJob||e.defaultPrevented||e.target!==scrollContent)return;
@@ -1826,12 +1940,11 @@ q(".setting-card,.preview").forEach(card=>{
  });
  scrollThumb.addEventListener("pointerdown",()=>{if(scrollJob){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
  scrollThumb.addEventListener("keydown",()=>{if(scrollJob){stopSectionScroll();queueSectionSpy(true)}},{capture:true});
- const sectionSizer=new ResizeObserver(queueSectionTail);
+ const sectionSizer=new ResizeObserver(()=>queueSectionSpy());
  sectionSizer.observe(scrollContent);panels.forEach(panel=>sectionSizer.observe(panel));
- queueSectionTail();
  selectSection(0);
 
- window.addEventListener("resize",()=>{if(!programMode)selectSection(active);queueSectionTail()});
+ window.addEventListener("resize",()=>{stopSectionScroll();if(!programMode)selectSection(active);queueSectionSpy()});
 
  // CSS sticky handles each preview independently within its actual section.
  // The observer only updates the elevation and keyboard/anchor visibility.
@@ -1915,6 +2028,10 @@ q(".setting-card,.preview").forEach(card=>{
  sync();
  function receiveHost(event){
   const m=event.data;
+  if(m?.type==="confirmClose"){confirmClose(m.exiting);return}
+  if(m?.type==="closeError"){
+   unsaved.removeAttribute("aria-busy");$("closeProblem").textContent=m.error;return
+  }
   if(["updateResult","updateAvailable","updateError"].includes(m?.type)){handleUpdate(m);return}
   if(m?.type==="releases"||m?.type==="releaseError"){handleReleases(m);return}
   if(!m||typeof m!=="object"||!["init","state","window"].includes(m.type))return;

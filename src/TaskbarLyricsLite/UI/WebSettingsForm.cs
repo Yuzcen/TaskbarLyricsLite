@@ -20,6 +20,8 @@ internal sealed class WebSettingsForm : Form
     private readonly Func<CancellationToken, Task<PublishedRelease?>> _checkLatest;
     internal event Action? ManualCheckStarted;
     private bool _ready, _initializing, _failed;
+    private bool _confirmingClose;
+    internal bool ExitRequested { get; private set; }
     private bool? _lastMaximizedChrome;
     private bool _reportedChrome;
     private readonly System.Windows.Forms.Timer _startupTimeout = new() { Interval = 15000 };
@@ -267,6 +269,9 @@ internal sealed class WebSettingsForm : Form
                 case "close":
                     BeginInvoke(Close);
                     break;
+                case "closeDecision":
+                    if (_confirmingClose) ResolveClose(root.GetProperty("choice").GetString());
+                    break;
                 case "minimize":
                     WindowState = FormWindowState.Minimized;
                     break;
@@ -464,6 +469,42 @@ internal sealed class WebSettingsForm : Form
             initial ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, work.Bottom - h), w, h);
     }
 
+    internal void RequestExit()
+    {
+        ExitRequested = true;
+        Close();
+    }
+
+    private void ResolveClose(string? choice)
+    {
+        if (choice == "cancel")
+        {
+            _confirmingClose = ExitRequested = false;
+            return;
+        }
+        try
+        {
+            if (choice == "save")
+            {
+                if (_session.Commit(_session.Draft) is { } error)
+                {
+                    Post(new { type = "closeError", error });
+                    return;
+                }
+            }
+            else if (choice == "discard") _session.Revert();
+            else return;
+        }
+        catch (Exception ex)
+        {
+            Post(new { type = "closeError", error = "处理设置失败，请重试。" + ex.Message });
+            return;
+        }
+        _confirmingClose = false;
+        // Do not tear down WebView2 during its WebMessageReceived callback.
+        BeginInvoke(Close);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (_session.Dirty && !_failed)
@@ -475,19 +516,12 @@ internal sealed class WebSettingsForm : Form
             }
             else
             {
-                var result = MessageBox.Show(this, "是否保存本次设置更改？\n选择“否”将恢复到修改前的设置。", Text,
-                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                if (result == DialogResult.Cancel) { e.Cancel = true; return; }
-                if (result == DialogResult.Yes)
-                {
-                    var error = _session.Commit(_session.Draft);
-                    if (error != null)
-                    {
-                        MessageBox.Show(this, error, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        e.Cancel = true; return;
-                    }
-                }
-                else _session.Revert();
+                e.Cancel = true;
+                _confirmingClose = true;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                Activate();
+                _web?.Focus();
+                Post(new { type = "confirmClose", exiting = ExitRequested });
             }
         }
         base.OnFormClosing(e);

@@ -25,6 +25,7 @@ internal static class Program
         {
             CheckWebReleases(output);
             CheckPlaybackDisplay();
+            CheckTrayDiscard();
             Console.WriteLine("PASS: settings motion, release views and playback display");
             return 0;
         }
@@ -406,7 +407,8 @@ internal static class Program
             new(new Version(1, 0, 1), "v1.0.1", "2026-12-25", "## 修复\n\n- 修复歌词换行。")
         ], DateTimeOffset.UtcNow);
         File.WriteAllText(Path.Combine(AppPaths.CacheDir, "releases-v1.json"), JsonSerializer.Serialize(history));
-        var session = new SettingsEditSession(new AppSettings(), _ => { }, _ => null);
+        var failSave = true;
+        var session = new SettingsEditSession(new AppSettings(), _ => { }, _ => failSave ? "模拟保存失败" : null);
         PublishedRelease? simulated = null;
         using var form = new WebSettingsForm(session, () => null, _ => Task.FromResult(simulated))
             { Opacity = 0, ShowInTaskbar = false };
@@ -434,6 +436,15 @@ internal static class Program
                     await view.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, file);
                 }
                 await WaitFor("document.getElementById('app')?.inert === false");
+                await view.ExecuteScriptAsync("""
+                    window.el=id=>document.getElementById(id);
+                    window.wheel=(dy,id='content')=>el(id).dispatchEvent(new WheelEvent('wheel',{deltaY:dy,bubbles:true,cancelable:true}));
+                    window.bottomGap=()=>el('content').getBoundingClientRect().bottom-el('panel-sync').getBoundingClientRect().bottom;
+                    el('tab-sync').click();
+                    """);
+                await WaitFor("el('tab-sync').hasAttribute('aria-current') && Math.abs(bottomGap()-14)<2");
+                await Capture("scroll-end");
+                await view.ExecuteScriptAsync("document.getElementById('tab-display').click()");
                 Console.WriteLine("WebView2 motion: " + await view.ExecuteScriptAsync("""
                     ({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,
                       card:getComputedStyle(document.querySelector('.setting-card .card-motion')).transitionDuration})
@@ -458,10 +469,30 @@ internal static class Program
                     Check(result == "true", "animation policy " + mode);
                     await Task.Delay(300);
                     Check(session.Draft.SettingsMotion == mode && session.Draft.Animate, "independent motion preview " + mode);
+                    if (mode != MotionMode.System)
+                    {
+                        await view.ExecuteScriptAsync("el('tab-settings').click();el('content').scrollTop=0");
+                        await Task.Delay(220);
+                        var smooth = await view.ExecuteScriptAsync("wheel(160);el('content').scrollTop===0");
+                        Check(smooth == (mode == MotionMode.On ? "true" : "false"), "wheel obeys motion setting");
+                        await WaitFor("Math.abs(el('content').scrollTop-160)<2");
+                        await view.ExecuteScriptAsync("for(let i=0;i<16;i++)wheel(140)");
+                        await WaitFor("!el('end-hint').hidden && el('end-hint').textContent==='已经到底啦 ♪'");
+                        if (mode == MotionMode.On)
+                        {
+                            Check(await view.ExecuteScriptAsync("el('lyrics-stack').getAnimations().length===1")=="true","one rebound per burst");
+                            await Capture("pull");
+                        }
+                        else Check(await view.ExecuteScriptAsync("el('lyrics-stack').getAnimations().length===0")=="true","reduced motion hint only");
+                        await WaitFor("el('end-hint').hidden && bottomGap()<100 && bottomGap()>40 && el('tab-sync').hasAttribute('aria-current')");
+                        Check(await view.ExecuteScriptAsync("wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='50'")=="true","slider retains wheel");
+                        await view.ExecuteScriptAsync("wheel(120,'LyricOffsetMs');el('tab-display').click();el('tab-settings').click()");
+                    }
                 }
                 await view.ExecuteScriptAsync("document.getElementById('changelog').click()");
                 await WaitFor("document.querySelectorAll('#releaseVersions button').length > 1");
                 await Capture("releases");
+                Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases'),'::backdrop').backdropFilter.includes('blur')")=="true","blur behind modal");
                 Check(await view.ExecuteScriptAsync("!!document.querySelector('#releaseNotes li')") == "true", "web release list markup");
                 await view.ExecuteScriptAsync("document.querySelector('#releaseVersions button:nth-child(2)').click()");
                 Check(await view.ExecuteScriptAsync("document.querySelector('#releaseHeading strong').textContent === document.querySelector('#releaseVersions button:nth-child(2)').firstChild.textContent") == "true", "web historical release");
@@ -486,14 +517,84 @@ internal static class Program
                 await view.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))");
                 await WaitFor("!document.querySelector('dialog[open]') && !document.getElementById('app').inert");
                 Check(form.Visible && !session.Dirty, "Escape leaves settings open and unmodified");
+                await view.ExecuteScriptAsync("el('tab-settings').click();el('ShowLyrics').click();el('close').click()");
+                await WaitFor("el('unsaved').open && document.activeElement===el('cancelClose')");
+                await Capture("unsaved");
+                await view.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))");
+                await WaitFor("!el('unsaved').open");
+                Check(session.Dirty && form.Visible, "escape keeps draft");
+                form.RequestExit();
+                await WaitFor("el('unsaved').open && el('saveClose').textContent==='保存并退出'");
+                await view.ExecuteScriptAsync("el('cancelClose').click()");
+                await WaitFor("!el('unsaved').open");
+                Check(!form.ExitRequested && session.Dirty, "cancel tray exit");
+                form.Close();
+                await WaitFor("el('unsaved').open && el('saveClose').textContent==='保存并关闭'");
+                await view.ExecuteScriptAsync("el('saveClose').click()");
+                await WaitFor("el('closeProblem').textContent==='模拟保存失败' && el('unsaved').open");
+                Check(session.Dirty && session.Baseline.ShowLyrics, "failed close keeps draft");
+                failSave = false;
+                await view.ExecuteScriptAsync("setTimeout(()=>el('saveClose').click(),0)");
                 finished = true;
             }
             catch (Exception ex) { error = ex; }
-            finally { form.Close(); }
+            finally { if (!finished) { session.Revert(); form.Close(); } }
         };
         form.ShowDialog();
         if (error != null) throw error;
-        Check(finished, "WebView2 settings test completed");
+        Check(finished && !session.Dirty && !session.Baseline.ShowLyrics, "retry saves draft and closes");
+    }
+
+    private static void CheckTrayDiscard()
+    {
+        Check(AppPaths.IsIsolated, "isolated tray exit test");
+        using var app = new TrayApp(demoMode: true);
+        var exit = typeof(TrayApp).GetMethod("ExitApplication", Hidden)!;
+        typeof(TrayApp).GetMethod("ShowSettings", Hidden)!.Invoke(app, null);
+        var form = (WebSettingsForm)typeof(TrayApp).GetField("_webSettingsForm", Hidden)!.GetValue(app)!;
+        form.Opacity = 0;
+        var session = (SettingsEditSession)typeof(TrayApp).GetField("_editSession", Hidden)!.GetValue(app)!;
+        using var timer = new System.Windows.Forms.Timer { Interval = 100 };
+        var deadline = Environment.TickCount64 + 15000;
+        var step = 0;
+        Exception? failure = null;
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            try
+            {
+                if (Environment.TickCount64 > deadline) throw new TimeoutException("Tray exit at step " + step);
+                var web = form.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().SingleOrDefault();
+                if (web == null) { timer.Start(); return; }
+                if (step == 0 && web.CoreWebView2 != null &&
+                    await web.ExecuteScriptAsync("document.getElementById('app')?.inert===false") == "true")
+                {
+                    await web.ExecuteScriptAsync("document.getElementById('ShowLyrics').click()");
+                    step++;
+                }
+                else if (step == 1 && session.Dirty)
+                {
+                    exit.Invoke(app, null);
+                    step++;
+                }
+                else if (step == 2 && await web.ExecuteScriptAsync("document.getElementById('unsaved').open") == "true")
+                {
+                    step++;
+                    await web.ExecuteScriptAsync("setTimeout(()=>document.getElementById('discardClose').click(),0)");
+                }
+                timer.Start();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                session.Revert();
+                app.ExitThread();
+            }
+        };
+        timer.Start();
+        Application.Run(app);
+        if (failure != null) throw failure;
+        Check(step == 3 && !session.Dirty && form.IsDisposed && session.Draft.ShowLyrics, "discard restores settings and exits tray");
     }
 
     private static void CheckPlaybackDisplay()
