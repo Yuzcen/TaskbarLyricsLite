@@ -28,7 +28,7 @@ edit.SecondaryBold = true;
 edit.FontFamily = "Arial";
 edit.PrimarySize = 18;
 edit.AutoStart = false;
-edit.AutoCheckUpdates = true;
+edit.AutoCheckUpdates = false;
 session.Preview(edit);
 Check(session.Dirty && live.PrimaryItalic && live.PrimaryUnderline && live.SecondaryBold && live.PrimarySize == 18,
     "preview reaches actual runtime callback");
@@ -42,10 +42,11 @@ Check(SettingsStore.Load().AutoStart && !SettingsStore.Load().PrimaryItalic, "fa
 fail = false;
 Check(session.Commit(edit) == null && !session.Dirty && !session.Baseline.AutoStart, "successful commit advances baseline");
 var saved = SettingsStore.Load();
-Check(saved.AutoCheckUpdates, "update preference persisted");
+Check(!saved.AutoCheckUpdates, "explicit update opt-out persisted");
 Check(saved.PrimaryItalic && saved.PrimaryUnderline && saved.SecondaryBold && saved.PrimarySize == 18 && saved.FontFamily == "Arial",
     "commit persisted new styles");
 session.Reset();
+Check(live.AutoCheckUpdates, "reset enables update checks");
 Check(session.Dirty && !live.PrimaryItalic && !live.AutoStart, "reset restores default styles and retains startup value");
 session.Revert();
 Check(!session.Dirty && live.PrimaryItalic && live.PrimarySize == 18, "revert restores exact baseline");

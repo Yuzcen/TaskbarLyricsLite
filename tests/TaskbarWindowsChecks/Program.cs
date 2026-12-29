@@ -413,7 +413,7 @@ internal static class Program
         using var form = new WebSettingsForm(session, () => null, _ => Task.FromResult(simulated))
             { Opacity = 0, ShowInTaskbar = false };
         Exception? error = null;
-        var finished = false;
+        var retryStarted = false;
         form.Shown += async (_, _) =>
         {
             try
@@ -451,14 +451,40 @@ internal static class Program
                     """));
                 await view.ExecuteScriptAsync("document.getElementById('tab-settings').click()");
                 await Capture("settings-motion");
+                Check(await view.ExecuteScriptAsync("""
+                    el('SettingsMotion').type==='range' && el('SettingsMotion').value==='0' &&
+                    el('SettingsMotion').getAttribute('aria-valuetext')==='跟随系统' &&
+                    document.querySelector('#panel-settings .row').contains(el('SettingsMotion')) &&
+                    el('AutoCheckUpdates').getAttribute('aria-checked')==='true'
+                    """) == "true", "motion slider comes first, update checks enabled");
+                // Exercise the transparent range input over the three visible labels.
+                async Task DragMotion(string type, int position)
+                {
+                    var point = JsonSerializer.Deserialize<double[]>(await view.ExecuteScriptAsync($$"""
+                        (()=>{const r=el('SettingsMotion').getBoundingClientRect();
+                          return [r.left+r.width*({{position}}+.5)/3,r.top+r.height/2]})()
+                        """))!;
+                    await view.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                        JsonSerializer.Serialize(new { type, x=point[0], y=point[1], button="left",
+                            buttons=type=="mouseReleased" ? 0 : 1, clickCount=1 }));
+                }
+                await DragMotion("mousePressed", 0);
+                await DragMotion("mouseMoved", 1);
+                await WaitFor("el('SettingsMotion').getAttribute('aria-valuetext')==='开启'");
+                await DragMotion("mouseMoved", 2);
+                await DragMotion("mouseReleased", 2);
+                await WaitFor("el('SettingsMotion').getAttribute('aria-valuetext')==='关闭'");
+                await view.ExecuteScriptAsync("el('revert').click()");
+                await WaitFor("el('SettingsMotion').value==='0' && !el('app').classList.contains('dirty')");
                 foreach (var mode in new[] { MotionMode.On, MotionMode.Off, MotionMode.System })
                 {
                     var result = await view.ExecuteScriptAsync($$"""
                         (()=>{
                           const el=id=>document.getElementById(id);
-                          el("SettingsMotion-button").click();
-                          el("SettingsMotion-option-{{(int)mode}}").click();
-                          const mode=el("SettingsMotion").value;
+                          const range=el("SettingsMotion");
+                          range.valueAsNumber={{(int)mode}};
+                          range.dispatchEvent(new Event("input",{bubbles:true}));
+                          const mode=["System","On","Off"][range.valueAsNumber];
                           const reduced=mode==="Off"||(mode==="System"&&matchMedia("(prefers-reduced-motion: reduce)").matches);
                           const css=parseFloat(getComputedStyle(document.querySelector(".setting-card .card-motion")).transitionDuration)>0;
                           el("tab-settings").click();el("tab-settings").click();
@@ -505,10 +531,10 @@ internal static class Program
                 await Capture("up-to-date");
                 form.ClientSize = new Size(1170, 960);
                 await view.ExecuteScriptAsync("document.getElementById('AutoCheckUpdates').click()");
-                await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'true'");
-                Check(session.Draft.AutoCheckUpdates && !session.Baseline.AutoCheckUpdates, "auto check only in draft");
-                await view.ExecuteScriptAsync("document.getElementById('revert').click()");
                 await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'false'");
+                Check(!session.Draft.AutoCheckUpdates && session.Baseline.AutoCheckUpdates, "auto check only in draft");
+                await view.ExecuteScriptAsync("document.getElementById('revert').click()");
+                await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'true'");
                 simulated = new PublishedRelease(new Version(1,0,3), "v1.0.3", "2026-12-29",
                     "## 更新示例\n\n- 自动检查版本更新。\n- 优化本地更新日志缓存。");
                 await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
@@ -534,15 +560,16 @@ internal static class Program
                 await WaitFor("el('closeProblem').textContent==='模拟保存失败' && el('unsaved').open");
                 Check(session.Dirty && session.Baseline.ShowLyrics, "failed close keeps draft");
                 failSave = false;
-                await view.ExecuteScriptAsync("setTimeout(()=>el('saveClose').click(),0)");
-                finished = true;
+                // Closing the modal can end ShowDialog before the script completion callback.
+                retryStarted = true;
+                await view.ExecuteScriptAsync("el('saveClose').click()");
             }
             catch (Exception ex) { error = ex; }
-            finally { if (!finished) { session.Revert(); form.Close(); } }
+            finally { if (error != null) { session.Revert(); form.Close(); } }
         };
         form.ShowDialog();
         if (error != null) throw error;
-        Check(finished && !session.Dirty && !session.Baseline.ShowLyrics, "retry saves draft and closes");
+        Check(retryStarted && !session.Dirty && !session.Baseline.ShowLyrics, "retry saves draft and closes");
     }
 
     private static void CheckTrayDiscard()

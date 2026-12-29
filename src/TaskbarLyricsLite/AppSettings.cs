@@ -52,7 +52,7 @@ public sealed class AppSettings
     public int LyricOffsetMs { get; set; }
     public bool HideWhenFullscreen { get; set; } = true;
     public bool AutoStart { get; set; } = false;
-    public bool AutoCheckUpdates { get; set; }
+    public bool AutoCheckUpdates { get; set; } = true;
     public MotionMode SettingsMotion { get; set; } = MotionMode.System;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();

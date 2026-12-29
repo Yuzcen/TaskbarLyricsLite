@@ -29,6 +29,7 @@ try
         }
         """);
     var old = SettingsStore.Load();
+    Check(old.AutoCheckUpdates, "missing update preference defaults on");
     Check(old.SettingsMotion == MotionMode.System, "legacy motion follows Windows");
     old.SettingsMotion = MotionMode.On;
     Check(!old.ShowLyrics && !old.ShowTitleCard && !old.Animate, "legacy bools");
@@ -125,9 +126,9 @@ try
             Check(form.Controls.OfType<ToggleSwitch>().Count() == 13 &&
                   !form.Controls.OfType<ToggleSwitch>().Any(c => c.AccessibleName == "同时识别其他播放器"),
                   "native settings omit the retired multi-player option");
-            Check(!Switch("自动检查版本更新").Checked, "automatic update default off");
-            Switch("自动检查版本更新").Checked = true;
-            Check(changed?.AutoCheckUpdates == true, "automatic check toggle applied");
+            Check(Switch("自动检查版本更新").Checked, "automatic update default on");
+            Switch("自动检查版本更新").Checked = false;
+            Check(changed?.AutoCheckUpdates == false, "automatic check toggle applied");
             Switch("显示歌词").Checked = false;
             Check(changed is { ShowLyrics: false }, "fallback show lyrics applied");
             Switch("主歌词斜体").Checked = true;
