@@ -515,17 +515,25 @@ internal static class Program
                         await view.ExecuteScriptAsync("wheel(120,'LyricOffsetMs');el('tab-display').click();el('tab-settings').click()");
                     }
                 }
-                await view.ExecuteScriptAsync("document.getElementById('changelog').click()");
+                var reducedBeforeReleases = await view.ExecuteScriptAsync("document.documentElement.classList.contains('reduce-motion')") == "true";
+                if (reducedBeforeReleases) await view.ExecuteScriptAsync("document.documentElement.classList.remove('reduce-motion')");
+                Check(await view.ExecuteScriptAsync("(()=>{el('changelog').click();return getComputedStyle(el('releases'),'::backdrop').backdropFilter==='blur(0px)'})()")=="true",
+                    "blur backdrop starts clear before transitioning");
                 await WaitFor("document.querySelectorAll('#releaseVersions button').length > 1");
+                await WaitFor("getComputedStyle(el('releases'),'::backdrop').backdropFilter==='blur(7px)'");
                 await Capture("releases");
                 Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases'),'::backdrop').backdropFilter.includes('blur')")=="true","blur behind modal");
+                Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases'),'::backdrop').transitionProperty.includes('backdrop-filter')")=="true","animated blur backdrop");
+                Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases')).animationName==='dialog-pop'")=="true","dialog entrance animation");
                 Check(await view.ExecuteScriptAsync("!!document.querySelector('#releaseNotes li')") == "true", "web release list markup");
                 await view.ExecuteScriptAsync("document.querySelector('#releaseVersions button:nth-child(2)').click()");
                 Check(await view.ExecuteScriptAsync("document.querySelector('#releaseHeading strong').textContent === document.querySelector('#releaseVersions button:nth-child(2)').firstChild.textContent") == "true", "web historical release");
                 form.ClientSize = new Size(495, 560);
                 await Capture("narrow");
-                await view.ExecuteScriptAsync("document.getElementById('releaseClose').click()");
+                Check(await view.ExecuteScriptAsync("(()=>{document.getElementById('releaseClose').click();const d=el('releases'),b=getComputedStyle(d,'::backdrop');return d.open&&d.classList.contains('dialog-closing')&&getComputedStyle(d).animationName==='dialog-out'&&b.transitionDuration.includes('0.19s')})()")=="true",
+                    "closing dialog animates out with fading blur");
                 await WaitFor("!document.getElementById('releases').open");
+                if (reducedBeforeReleases) await view.ExecuteScriptAsync("document.documentElement.classList.add('reduce-motion')");
                 await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
                 await WaitFor("document.getElementById('toast').textContent === '当前已是最新版本' && !document.querySelector('dialog[open]')");
                 await Capture("up-to-date");

@@ -965,7 +965,15 @@ body.window-maximized .resize-grip{display:none}
 /* Release history is part of the settings document and follows its theme. */
 #releases{width:min(790px,94vw);height:min(628px,91vh);max-width:none;max-height:none;padding:0;margin:auto;color:var(--text);background:var(--base);border:1px solid #39414c;border-radius:12px;box-shadow:0 18px 55px #0007;overflow:hidden}
 #releases[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
-dialog::backdrop{background:rgb(5 8 13 / 55%);backdrop-filter:blur(7px)}
+dialog[open]{transform:translateY(0);animation:dialog-pop 240ms var(--ease) both}
+@keyframes dialog-pop{from{opacity:0;transform:translateY(9px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+dialog::backdrop{background-color:rgb(5 8 13 / 55%);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);transition:background-color 280ms var(--ease),-webkit-backdrop-filter 380ms var(--ease),backdrop-filter 380ms var(--ease)}
+@starting-style{dialog[open]::backdrop{background-color:rgb(5 8 13 / 0%);-webkit-backdrop-filter:blur(0px);backdrop-filter:blur(0px)}}
+dialog.dialog-closing{animation:dialog-out 190ms var(--ease) both;pointer-events:none}
+@keyframes dialog-out{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(7px) scale(.985)}}
+dialog.dialog-closing::backdrop{background-color:rgb(5 8 13 / 0%);-webkit-backdrop-filter:blur(0px);backdrop-filter:blur(0px);transition:background-color 190ms var(--ease),-webkit-backdrop-filter 190ms var(--ease),backdrop-filter 190ms var(--ease)}
+html.reduce-motion dialog::backdrop{transition:none!important}
+html.reduce-motion dialog.dialog-closing{animation:none!important}
 .release-top,.release-actions{display:flex;align-items:center;gap:10px;padding:15px 21px}
 .release-top{border-bottom:1px solid var(--rule)}
 .release-top>svg{color:var(--accent)}
@@ -1455,6 +1463,25 @@ function showDialog(dialog){
  closeCurrentSelect(true);stopSectionScroll();
  if(!dialog.open)dialog.showModal();
 }
+const closingDialogs=new WeakMap();
+function closeDialog(dialog){
+ if(!dialog?.open||closingDialogs.has(dialog))return;
+ if(document.documentElement.classList.contains("reduce-motion")){dialog.close();return}
+ closingDialogs.set(dialog,true);
+ dialog.classList.add("dialog-closing");
+ let settled=false;
+ const finish=()=>{
+  if(settled)return;settled=true;
+  clearTimeout(fallback);
+  dialog.removeEventListener("animationend",onEnd);
+  dialog.classList.remove("dialog-closing");
+  closingDialogs.delete(dialog);
+  if(dialog.open)dialog.close();
+ };
+ const onEnd=e=>{if(e.target===dialog)finish()};
+ const fallback=setTimeout(finish,320);
+ dialog.addEventListener("animationend",onEnd);
+}
 function confirmClose(exiting){
  $("closeTitle").textContent=exiting?"退出前保存设置？":"保存设置更改？";
  $("saveClose").textContent=exiting?"保存并退出":"保存并关闭";
@@ -1463,7 +1490,7 @@ function confirmClose(exiting){
 }
 function closeDecision(choice){
  if(!unsaved.open||unsaved.hasAttribute("aria-busy"))return;
- if(choice==="cancel")unsaved.close();
+ if(choice==="cancel")closeDialog(unsaved);
  else unsaved.setAttribute("aria-busy","true");
  post("closeDecision",{choice});
 }
@@ -1544,6 +1571,8 @@ function openReleases(){
  reloadReleases();
 }
 const checkButton=$("checkUpdates"),offer=$("updateOffer");
+offer.addEventListener("cancel",e=>{e.preventDefault();closeDialog(offer)});
+releases.addEventListener("cancel",e=>{e.preventDefault();closeDialog(releases)});
 let waitingOffer=null;
 function handleUpdate(m){
  checkButton.disabled=false;
@@ -1565,12 +1594,12 @@ checkButton.addEventListener("click",()=>{
  try{if(!post("checkUpdates"))throw Error()}
  catch{handleUpdate({type:"updateResult",message:"无法检查更新，请重试"})}
 });
-$("updateLater").addEventListener("click",()=>offer.close());
+$("updateLater").addEventListener("click",()=>closeDialog(offer));
 $("updateDownload").addEventListener("click",()=>command("downloadUpdate"));
 $("changelog").addEventListener("click",openReleases);
 $("releaseRetry").addEventListener("click",()=>reloadReleases(true));
 $("releaseOpen").addEventListener("click",()=>post("openRelease",{tag:selectedRelease}));
-$("releaseClose").addEventListener("click",()=>releases.close());
+$("releaseClose").addEventListener("click",()=>closeDialog(releases));
 function resumeOffer(){
  if(waitingOffer&&!releases.open&&!unsaved.open){const next=waitingOffer;waitingOffer=null;handleUpdate(next)}
 }
@@ -1614,7 +1643,7 @@ document.addEventListener("keydown",e=>{
   return;
  }
  if(offer.open||releases.open){
-  if(e.key==="Escape"&&!e.defaultPrevented){e.preventDefault();(offer.open?offer:releases).close()}
+  if(e.key==="Escape"&&!e.defaultPrevented){e.preventDefault();closeDialog(offer.open?offer:releases)}
   return;
  }
  if(e.key==="Escape"&&!e.defaultPrevented&&!currentSelect&&document.activeElement?.type!=="color"){
