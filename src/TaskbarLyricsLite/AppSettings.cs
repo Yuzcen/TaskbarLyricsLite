@@ -10,6 +10,8 @@ public enum TextAlignment
     Right = 2,
 }
 
+public enum MotionMode { System, On, Off }
+
 public enum SecondaryMode
 {
     /// <summary>有译文显示译文，没有译文时显示下一句。</summary>
@@ -51,6 +53,7 @@ public sealed class AppSettings
     public bool HideWhenFullscreen { get; set; } = true;
     public bool AutoStart { get; set; } = false;
     public bool AutoCheckUpdates { get; set; }
+    public MotionMode SettingsMotion { get; set; } = MotionMode.System;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 
@@ -62,6 +65,7 @@ public sealed class AppSettings
         SecondaryOpacity = Math.Clamp(SecondaryOpacity, 10, 100);
         LyricOffsetMs = Math.Clamp(LyricOffsetMs, -5000, 5000);
         if (!Enum.IsDefined(Secondary)) Secondary = SecondaryMode.TranslationThenNext;
+        if (!Enum.IsDefined(SettingsMotion)) SettingsMotion = MotionMode.System;
         if (!Enum.IsDefined(Alignment)) Alignment = TextAlignment.Center;
         PrimaryColor = ColorUtil.NormalizeHex(PrimaryColor, "#FFFFFF");
         SecondaryColor = ColorUtil.NormalizeHex(SecondaryColor, "#FFFFFF");

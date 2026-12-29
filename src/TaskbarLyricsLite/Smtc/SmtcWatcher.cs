@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Windows.Media.Control;
 
@@ -6,6 +7,7 @@ namespace TaskbarLyricsLite.Smtc;
 /// <summary>一次 SMTC 轮询得到的播放快照。</summary>
 public sealed class PlaybackSnapshot
 {
+    public bool WaitingForPlayer { get; init; }
     public bool HasSession { get; init; }
     public string Title { get; init; } = "";
     public string Artist { get; init; } = "";
@@ -33,6 +35,8 @@ public sealed class SmtcWatcher
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _currentSession;
     private bool _managerErrorLogged;
+    private long _nextProcessCheck;
+    private bool _playerAbsent;
 
     private string _lastTrackKey = "";
     private readonly NetEaseProgress _progress = new();
@@ -71,8 +75,41 @@ public sealed class SmtcWatcher
             (appId.StartsWith("NetEase.CloudMusic_", StringComparison.OrdinalIgnoreCase) && appId.Contains('!'));
     }
 
+    internal static bool IsRunningInSession(string processName)
+    {
+        using var self = Process.GetCurrentProcess();
+        var session = self.SessionId;
+        var players = Process.GetProcessesByName(processName);
+        try
+        {
+            return players.Any(player => player.SessionId == session);
+        }
+        finally
+        {
+            foreach (var player in players) player.Dispose();
+        }
+    }
+
     public async Task<PlaybackSnapshot> PollAsync(bool readProgressBar = true)
     {
+        // 播放暂停或 SMTC 暂时不可用时，不能据此断定播放器已经退出。
+        if (Environment.TickCount64 >= _nextProcessCheck)
+        {
+            try { _playerAbsent = !await Task.Run(() => IsRunningInSession("cloudmusic")); }
+            catch (Exception ex)
+            {
+                _playerAbsent = false;
+                LogOnce("检查网易云音乐进程失败: " + ex.Message);
+            }
+            _nextProcessCheck = Environment.TickCount64 + 1000;
+        }
+        if (_playerAbsent)
+        {
+            _currentSession = null;
+            _lastTrackKey = "";
+            return new PlaybackSnapshot { WaitingForPlayer = true };
+        }
+
         var manager = await GetManagerAsync();
         if (manager == null) return new PlaybackSnapshot();
 

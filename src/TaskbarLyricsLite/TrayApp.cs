@@ -10,6 +10,7 @@ namespace TaskbarLyricsLite;
 public sealed class TrayApp : ApplicationContext
 {
     private const int AnimHeaderIndex = -2;
+    private const string WaitingMessage = "等待网易云音乐启动";
 
     private readonly bool _demoMode;
     private readonly bool _allowIsolatedOverlay;
@@ -50,6 +51,7 @@ public sealed class TrayApp : ApplicationContext
     private long _emptySinceTick;
     private string _trackKey = "";
     private bool _hasTrack;
+    private bool _waitingForPlayer;
     private TrackQuery? _query;
     private LyricDocument? _doc;
     private List<LyricLine> _displayLines = new();
@@ -188,7 +190,7 @@ public sealed class TrayApp : ApplicationContext
         _miAutoStart.Checked = _committedSettings.AutoStart;
         _miNowPlaying.Text = _hasTrack && _query != null
             ? "正在播放：" + Truncate($"{_query.Title} - {_query.Artist}", 34)
-            : "未在播放";
+            : _waitingForPlayer ? WaitingMessage : "未在播放";
     }
 
     private static string Truncate(string text, int max)
@@ -472,29 +474,7 @@ public sealed class TrayApp : ApplicationContext
                 snap = new PlaybackSnapshot();
             }
 
-            if (!snap.HasSession)
-            {
-                _lineTimer.Stop();
-                if (_emptySinceTick == 0) _emptySinceTick = now;
-                if (now - _emptySinceTick >= 1200) ClearTrack();
-                ApplyOverlayState();
-                return;
-            }
-
-            _emptySinceTick = 0;
-            _snapshot = snap;
-
-            var key = snap.TrackKey;
-            if (!_hasTrack || key != _trackKey)
-            {
-                StartTrack(snap);
-            }
-
-            if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
-            if (snap.Jumped && _currentIndex >= 0 && _currentIndex < _displayLines.Count)
-                Log.Info($"[定位] 位置={snap.PositionMs}ms 行号={_currentIndex + 1} 行起点={_displayLines[_currentIndex].Time:F3}s 偏移={_settings.LyricOffsetMs}ms");
-            _lineTimer.Enabled = snap.Playing && _displayLines.Count > 0 && _settings.ShowLyrics && !_fullscreenHidden;
-            ApplyOverlayState();
+            ApplyPlayback(snap, now);
         }
         catch (Exception ex)
         {
@@ -504,6 +484,34 @@ public sealed class TrayApp : ApplicationContext
         {
             _polling = false;
         }
+    }
+
+    internal void ApplyPlayback(PlaybackSnapshot snap, long now)
+    {
+        if (!snap.HasSession)
+        {
+            _lineTimer.Stop();
+            if (_emptySinceTick == 0) _emptySinceTick = now;
+            if (snap.WaitingForPlayer || _waitingForPlayer || now - _emptySinceTick >= 1200)
+                ClearTrack(snap.WaitingForPlayer);
+            ApplyOverlayState();
+            return;
+        }
+
+        _emptySinceTick = 0;
+        _snapshot = snap;
+
+        var key = snap.TrackKey;
+        if (!_hasTrack || key != _trackKey)
+        {
+            StartTrack(snap);
+        }
+
+        if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
+        if (snap.Jumped && _currentIndex >= 0 && _currentIndex < _displayLines.Count)
+            Log.Info($"[定位] 位置={snap.PositionMs}ms 行号={_currentIndex + 1} 行起点={_displayLines[_currentIndex].Time:F3}s 偏移={_settings.LyricOffsetMs}ms");
+        _lineTimer.Enabled = snap.Playing && _displayLines.Count > 0 && _settings.ShowLyrics && !_fullscreenHidden;
+        ApplyOverlayState();
     }
 
     private void LogPollError(string message)
@@ -517,7 +525,8 @@ public sealed class TrayApp : ApplicationContext
 
     private void ApplyOverlayState()
     {
-        var show = _settings.ShowLyrics && _hasTrack && !_fullscreenHidden && (!AppPaths.IsIsolated || _allowIsolatedOverlay);
+        var show = _settings.ShowLyrics && (_hasTrack || _waitingForPlayer) && !_fullscreenHidden &&
+                   (!AppPaths.IsIsolated || _allowIsolatedOverlay);
         _overlay.SetSuppressed(!show);
     }
 
@@ -618,6 +627,7 @@ public sealed class TrayApp : ApplicationContext
 
     private void StartTrack(PlaybackSnapshot snap)
     {
+        _waitingForPlayer = false;
         _trackKey = snap.TrackKey;
         _hasTrack = true;
         _doc = null;
@@ -692,7 +702,7 @@ public sealed class TrayApp : ApplicationContext
 
         if (settings.ShowTitleCard)
         {
-            lines.Add(new LyricLine { Time = -1, Text = query.Title, Translation = query.Artist });
+            lines.Add(new LyricLine { Time = -1, Text = FormatTitle(query.Title), Translation = query.Artist });
         }
 
         lines.AddRange(doc.Lines);
@@ -708,8 +718,10 @@ public sealed class TrayApp : ApplicationContext
         _currentIndex = AnimHeaderIndex;
     }
 
-    private void ClearTrack()
+    private void ClearTrack(bool waitingForPlayer)
     {
+        if (!_hasTrack && _waitingForPlayer == waitingForPlayer) return;
+        _waitingForPlayer = waitingForPlayer;
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -723,8 +735,20 @@ public sealed class TrayApp : ApplicationContext
         _currentIndex = AnimHeaderIndex;
         _shownPrimary = _shownSecondary = "";
         _snapshot = new PlaybackSnapshot();
-        _overlay.Clear();
+        if (waitingForPlayer) SetShown(WaitingMessage, "", animate: false);
+        else _overlay.Clear();
         UpdateMenuChecks();
+    }
+
+    // 只装饰歌名卡，保留原始曲名用于检索、进度匹配和缓存。
+    internal static string FormatTitle(string title)
+    {
+        title = title.Trim();
+        if (title.Length == 0) return "";
+        const string pairs = "「」『』《》〈〉【】〔〕〖〗〘〙〚〛（）［］｛｝＜＞｢｣()[]{}<>“”‘’＂＂＇＇\"\"''«»‹›";
+        for (var i = 0; title.Length >= 2 && i < pairs.Length; i += 2)
+            if (title[0] == pairs[i] && title[^1] == pairs[i + 1]) return title;
+        return $"「{title}」";
     }
 
     private (string Primary, string Secondary) BuildHeader(string title, string artist)
@@ -735,7 +759,7 @@ public sealed class TrayApp : ApplicationContext
             SecondaryMode.NextOnly => "",
             _ => artist,
         };
-        return (title, secondary);
+        return (FormatTitle(title), secondary);
     }
 
     private (string Primary, string Secondary) ResolveLine(int index)
@@ -758,7 +782,7 @@ public sealed class TrayApp : ApplicationContext
     {
         var title = _query?.Title ?? _snapshot.Title;
         var status = _doc?.PureMusic == true ? "纯音乐，请欣赏" : "暂无歌词";
-        return (title, status);
+        return (FormatTitle(title), status);
     }
 
     private void UpdateContentForPosition(long positionMs, bool animate)
@@ -823,7 +847,7 @@ public sealed class TrayApp : ApplicationContext
         _infoMode = false;
         _displayLines = new List<LyricLine>
         {
-            new() { Time = -1, Text = "晴天", Translation = "周杰伦" },
+            new() { Time = -1, Text = FormatTitle(_query.Title), Translation = _query.Artist },
             new() { Time = 0, Text = "故事的小黄花", Translation = "The little yellow flower of the story" },
             new() { Time = 3, Text = "从出生那年就飘着", Translation = "Has been drifting since the year I was born" },
             new() { Time = 6, Text = "童年的荡秋千", Translation = "The swing of my childhood" },

@@ -24,7 +24,8 @@ internal static class Program
         if (args is ["--web-preview", var output])
         {
             CheckWebReleases(output);
-            Console.WriteLine("PASS: settings release views");
+            CheckPlaybackDisplay();
+            Console.WriteLine("PASS: settings motion, release views and playback display");
             return 0;
         }
         if (args is ["--latest-only"])
@@ -46,6 +47,14 @@ internal static class Program
 
     private static void CheckPlayback()
     {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        Check(SmtcWatcher.IsRunningInSession(self.ProcessName), "detect running process in this Windows session");
+        Check(!SmtcWatcher.IsRunningInSession("missing-" + Guid.NewGuid().ToString("N")), "detect missing process");
+        Check(TrayApp.FormatTitle("minamo") == "「minamo」", "title card brackets");
+        Check(TrayApp.FormatTitle("  ") == "", "no empty brackets");
+        Check(TrayApp.FormatTitle("A & B☆") == "「A & B☆」", "inner punctuation retained");
+        foreach (var title in new[] { "「minamo」", "『歌』", "《夜》", "【夜】", "“☆”", "[demo]", "(demo)" })
+            Check(TrayApp.FormatTitle(title) == title, "preserve existing delimiters " + title);
         Check(SmtcWatcher.IsNetEaseApp("CloudMusic.exe") && SmtcWatcher.IsNetEaseApp("NetEase.CloudMusic"), "NetEase desktop sessions");
         foreach (var other in new[] { "Spotify.exe", "QQMusic.exe", "msedge.exe", "NCMPlayer", "NetEase.Game", "FakeCloudMusic.exe" })
             Check(!SmtcWatcher.IsNetEaseApp(other), "ignore " + other);
@@ -321,6 +330,19 @@ internal static class Program
 
     private static void CheckRenderer()
     {
+        using (var style = OverlayStyle.Create(new AppSettings(), 1.25f))
+        {
+            Rectangle Render(string title)
+            {
+                using var bitmap = new Bitmap(500, 60, PixelFormat.Format32bppPArgb);
+                using var g = Graphics.FromImage(bitmap);
+                OverlayRenderer.Draw(g, 500, 60, style, new OverlayFrame { CurPrimary = title, CurOpacity = 1 });
+                return AlphaBounds(bitmap);
+            }
+            var plain = Render("minamo");
+            var quoted = Render(TrayApp.FormatTitle("minamo"));
+            Check(quoted.Left < plain.Left - 3 && quoted.Right > plain.Right + 3, "both title brackets render");
+        }
         var settings = new AppSettings { FontFamily = "Arial", PrimarySize = 12, SecondarySize = 9, Animate = false };
         settings.Alignment = TextAlignment.Left;
         settings.AutoAvoid = false;
@@ -412,7 +434,32 @@ internal static class Program
                     await view.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, file);
                 }
                 await WaitFor("document.getElementById('app')?.inert === false");
-                await view.ExecuteScriptAsync("document.getElementById('tab-settings').click();document.getElementById('changelog').click()");
+                Console.WriteLine("WebView2 motion: " + await view.ExecuteScriptAsync("""
+                    ({reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,
+                      card:getComputedStyle(document.querySelector('.setting-card .card-motion')).transitionDuration})
+                    """));
+                await view.ExecuteScriptAsync("document.getElementById('tab-settings').click()");
+                await Capture("settings-motion");
+                foreach (var mode in new[] { MotionMode.On, MotionMode.Off, MotionMode.System })
+                {
+                    var result = await view.ExecuteScriptAsync($$"""
+                        (()=>{
+                          const el=id=>document.getElementById(id);
+                          el("SettingsMotion-button").click();
+                          el("SettingsMotion-option-{{(int)mode}}").click();
+                          const mode=el("SettingsMotion").value;
+                          const reduced=mode==="Off"||(mode==="System"&&matchMedia("(prefers-reduced-motion: reduce)").matches);
+                          const css=parseFloat(getComputedStyle(document.querySelector(".setting-card .card-motion")).transitionDuration)>0;
+                          el("tab-settings").click();el("tab-settings").click();
+                          const page=el("panel-settings").getAnimations().length>0;
+                          return mode==="{{mode}}"&&css===!reduced&&page===!reduced;
+                        })()
+                        """);
+                    Check(result == "true", "animation policy " + mode);
+                    await Task.Delay(300);
+                    Check(session.Draft.SettingsMotion == mode && session.Draft.Animate, "independent motion preview " + mode);
+                }
+                await view.ExecuteScriptAsync("document.getElementById('changelog').click()");
                 await WaitFor("document.querySelectorAll('#releaseVersions button').length > 1");
                 await Capture("releases");
                 Check(await view.ExecuteScriptAsync("!!document.querySelector('#releaseNotes li')") == "true", "web release list markup");
@@ -447,6 +494,37 @@ internal static class Program
         form.ShowDialog();
         if (error != null) throw error;
         Check(finished, "WebView2 settings test completed");
+    }
+
+    private static void CheckPlaybackDisplay()
+    {
+        Check(AppPaths.IsIsolated, "isolated playback test");
+        var track = new PlaybackSnapshot { HasSession = true, Title = "minamo", Artist = "Test" };
+        var absent = new PlaybackSnapshot { WaitingForPlayer = true };
+        new TaskbarLyricsLite.Lyrics.LyricsCache().Put("minamo|test", new()
+        {
+            Lines = [new() { Time = 5, Text = "♪ Test & 123" }]
+        });
+        using var app = new TrayApp(demoMode: false);
+        string Primary() => (string)typeof(TrayApp).GetField("_shownPrimary", Hidden)!.GetValue(app)!;
+        try
+        {
+            app.ApplyPlayback(absent, 100);
+            Check(Primary() == "等待网易云音乐启动", "player absent");
+            app.ApplyPlayback(new(), 300);
+            Check(Primary() == "", "running player with no session");
+            app.ApplyPlayback(track, 500);
+            Check(Primary() == "「minamo」", "paused title card");
+            app.ApplyPlayback(new(), 700);
+            Check(Primary() == "「minamo」", "short SMTC dropout");
+            app.ApplyPlayback(new() { HasSession = true, Title = track.Title, Artist = track.Artist, PositionMs = 6000 }, 900);
+            Check(Primary() == "♪ Test & 123", "lyric punctuation unchanged");
+            app.ApplyPlayback(absent, 1100);
+            Check(Primary() == "等待网易云音乐启动", "player exits");
+            app.ApplyPlayback(track, 1300);
+            Check(Primary() == "「minamo」", "same song after restart");
+        }
+        finally { typeof(TrayApp).GetMethod("ExitApplication", Hidden)!.Invoke(app, null); }
     }
 
     private static void CheckLiveReleases()

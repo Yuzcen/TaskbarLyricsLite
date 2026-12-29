@@ -18,7 +18,7 @@ footer{display:flex;align-items:center;justify-content:space-between;padding:0 2
 .toast{position:fixed;left:50%;bottom:25px;transform:translate(-50%,12px);opacity:0;pointer-events:none;background:#283449;border:1px solid #4b607f;color:#e7efff;padding:10px 17px;border-radius:7px;font-size:12px;transition:opacity 160ms var(--ease),transform 200ms var(--ease);z-index:8}.toast.shown{opacity:1;transform:translate(-50%,0)}.dialog-back{position:fixed;inset:0;background:#08090dc0;display:grid;place-items:center;z-index:9;opacity:0;visibility:hidden;transition:opacity 160ms var(--ease),visibility 160ms}.dialog-back.open{visibility:visible;opacity:1}.dialog{width:min(360px,90vw);background:#20252b;border:1px solid #414957;border-radius:9px;padding:25px;transform:translateY(7px);transition:transform 230ms var(--ease)}.dialog-back.open .dialog{transform:translateY(0)}.dialog h2{font-size:18px;margin:0 0 8px}.dialog p{font-size:12px;color:var(--sub);line-height:1.7;margin:0 0 22px}.dialog button{float:right}
 @media(max-width:760px){body{padding:12px}.body{grid-template-columns:155px minmax(0,1fr)}main{padding:20px}.row{gap:12px}.range{width:140px}.nav-note{font-size:10px}.mini-icon{width:14px;height:14px}}
 @media(max-width:570px){body{padding:0}.app{height:100%;border-radius:0;border:0;grid-template-rows:49px 1fr 62px}header{padding:0 14px}.body{display:flex;flex-direction:column}nav{padding:5px 8px;border:0;border-bottom:1px solid var(--rule)}.nav-caption,.nav-note,.nav-highlight{display:none}.tabs{flex-direction:row;gap:3px}.tab{flex:1;justify-content:center;gap:5px;height:38px;padding:0 4px;font-size:12px}.tab[aria-current="location"]{background:#263348;box-shadow:inset 0 -2px var(--accent)}.tab svg{width:15px}main{padding:16px;flex:1}.preview{padding:9px;margin-bottom:13px}.preview-title small{display:none}.preview-tools{gap:5px}.preview-tools select{max-width:100px}.row{min-height:54px}.name{font-size:12px}.desc{font-size:10px}.seg button{min-width:34px;padding:5px 7px}.range{width:117px;grid-template-columns:1fr 42px;gap:6px}.offset{width:139px;gap:4px}.offset input[type=number]{width:66px}.mock-icons{gap:4px;padding:0 5px}.mini-icon{width:12px;height:12px}.mock-tray{gap:3px;padding:0 4px}.tray-dot:first-child{display:none}.foot-note span{display:none}footer{padding:0 11px}.actions{gap:4px}.btn{padding:8px 10px}.btn.primary{min-width:58px}}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0ms!important;transition-duration:0ms!important;scroll-behavior:auto!important}}
+html.reduce-motion *,html.reduce-motion *::before,html.reduce-motion *::after{animation-duration:0ms!important;transition-duration:0ms!important;scroll-behavior:auto!important}
 
 .app{height:min(790px,100%)}main{padding-top:22px}.preview{margin-bottom:15px}.row{padding:9px 0;min-height:51px}.typo-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:25px;margin-top:20px}.typo-col .group{margin:0 0 7px}.typo-col .row{min-height:57px;gap:11px}.typo-col .range{width:138px;grid-template-columns:1fr 43px;gap:8px}.typo-col+.typo-col{border-left:1px solid var(--rule);padding-left:24px}.typo-col>div:last-child{border-bottom:1px solid var(--rule)}
 @media(max-width:760px){.typo-grid{grid-template-columns:minmax(0,1fr);margin-top:16px}.typo-col+.typo-col{border-left:0;padding-left:0;margin-top:20px}.typo-col .range{width:168px}}
@@ -162,7 +162,7 @@ main{
 .switch[aria-checked="true"] .switch-visual::after{background:#182238;transform:translateX(19px)}
 .switch:hover .switch-visual{border-color:#b3c5f4}
 .switch:active .switch-visual::after{width:16px}
-@media(prefers-reduced-motion:reduce){.switch-visual{transform:none!important}}
+html.reduce-motion .switch-visual{transform:none!important}
 
 /* Regions meet directly without a vertical separator. */
 .body nav{border-right:none}
@@ -240,7 +240,7 @@ main::-webkit-scrollbar{display:none}
 .setting-card .row:hover .name,.setting-card .row:focus-within:has(:focus-visible) .name{color:#fff}
 .setting-card .row:hover .desc,.setting-card .row:focus-within:has(:focus-visible) .desc{color:#dbe6f4}
 @supports not selector(:has(*)){.setting-card:focus-within{background-color:#283542}.setting-card .row:focus-within .name{color:#fff}.setting-card .row:focus-within .desc{color:#dbe6f4}}
-@media(prefers-reduced-motion:reduce){.setting-card,.preview,.setting-card .row .name,.setting-card .row .desc{transition-duration:0ms!important}}
+html.reduce-motion .setting-card,html.reduce-motion .preview,html.reduce-motion .setting-card .row .name,html.reduce-motion .setting-card .row .desc{transition-duration:0ms!important}
 
 /* collapse control sits with the brand, never in an extra navigation row */
 nav .brand-row{display:flex;align-items:center;justify-content:space-between;gap:5px;min-width:0;margin:0 0 9px}
@@ -277,7 +277,7 @@ main{padding-bottom:14px}
  box-shadow:0 8px 17px rgba(2,6,12,.22),0 2px 4px rgba(2,6,12,.14)
 }
 @supports not selector(:has(*)){.setting-card:focus-within::before{transform:scale(1.006);background:#283542;border-color:#465768}}
-@media(prefers-reduced-motion:reduce){.setting-card::before,.preview::before{transform:translateY(0)!important;transition-duration:0ms!important}}
+html.reduce-motion .setting-card::before,html.reduce-motion .preview::before{transform:translateY(0)!important;transition-duration:0ms!important}
 
 /* v11 continuous alignment selector and stronger text hierarchy */
 .seg{position:relative;isolation:isolate;background:#202832}
@@ -308,7 +308,7 @@ main{padding-bottom:14px}
 .switch-line .switch-state{color:#8e9bac;transition:color 150ms var(--ease)}
 .switch-line:has(.switch[aria-checked="true"]) .switch-state{color:#c2cfe4}
 .setting-card .row:hover .switch-state,.setting-card .row:focus-within:has(:focus-visible) .switch-state{color:#dde7f7}
-@media(prefers-reduced-motion:reduce){.seg .align-pill.ready{transition-duration:0ms!important}}
+html.reduce-motion .seg .align-pill.ready{transition-duration:0ms!important}
 
 /* v12 directional switch motion: the button hit target never moves */
 .switch-visual{overflow:hidden;background:#343a44!important;transform:none}
@@ -318,7 +318,7 @@ main{padding-bottom:14px}
 .switch[aria-checked="true"] .switch-fill{opacity:1}
 .switch-knob{position:absolute;left:4px;top:4px;width:14px;height:14px;border-radius:50%;background-color:#b3bdcc;transform:translateX(0px) scale(1,1);transform-origin:center;pointer-events:none}
 .switch[aria-checked="true"] .switch-knob{background-color:#182238;transform:translateX(19px) scale(1,1)}
-@media(prefers-reduced-motion:reduce){.switch-visual{transform:none!important}}
+html.reduce-motion .switch-visual{transform:none!important}
 
 /* v12: the entire card is one moving visual surface inside a stable layout wrapper */
 .setting-card,.preview{
@@ -343,7 +343,7 @@ main{padding-bottom:14px}
 @supports not selector(:has(*)){.setting-card:focus-within>.card-motion{transform:scale(1.006)}}
 @media(max-width:760px){.setting-card>.card-motion{padding:12px}}
 @media(max-width:570px){.setting-card>.card-motion{padding:10px 12px}.preview>.card-motion{padding:10px}}
-@media(prefers-reduced-motion:reduce){.card-motion{transform:scale(1)!important;transition-duration:0ms!important}}
+html.reduce-motion .card-motion{transform:scale(1)!important;transition-duration:0ms!important}
 
 /* v13: a single moving page surface and integrated dropdowns */
 .switch-state{display:none!important}
@@ -430,7 +430,7 @@ footer#changes .actions .btn:not(.primary):hover{background:#3a4a5e}
  .app:not(.collapsed) footer#changes{gap:8px;justify-content:center}
  .app:not(.collapsed) footer#changes .change-status{display:flex}
 }
-@media(prefers-reduced-motion:reduce){footer#changes{transition:none!important}}
+html.reduce-motion footer#changes{transition:none!important}
 
 
 /* v15: recess inactive copy while preserving strong interaction feedback */
@@ -490,7 +490,7 @@ footer#changes .actions .btn:not(.primary):hover{background:#3a4a5e}
 .app.compact-nav .tab:not([aria-current="location"]):not(:hover):not(:focus-visible){color:#8e9baa}
 .app.compact-nav .tab:not([aria-current="location"]):hover{color:#e7edf6;background:#ffffff09}
 .app.compact-nav .tab:focus-visible{outline-offset:1px}
-@media(prefers-reduced-motion:reduce){.app.compact-nav .tab,.app.compact-nav .nav-highlight,.app.compact-nav .tab-label{transition:none!important}}
+html.reduce-motion .app.compact-nav .tab,html.reduce-motion .app.compact-nav .nav-highlight,html.reduce-motion .app.compact-nav .tab-label{transition:none!important}
 
 
 /* v17: the live preview and heading live above the independent settings scroller */
@@ -610,7 +610,7 @@ footer#changes .actions .btn:not(.primary):hover{background:#3a4a5e}
  .app.compact-nav .tab[aria-current="location"]{height:55px}
  .app.compact-nav .nav-highlight,.app.compact-nav .settings-nav .settings-highlight{height:55px}
 }
-@media(prefers-reduced-motion:reduce){.app.compact-nav .settings-highlight,.app.compact-nav .tabs .nav-highlight{transition:none!important}}
+html.reduce-motion .app.compact-nav .settings-highlight,html.reduce-motion .app.compact-nav .tabs .nav-highlight{transition:none!important}
 
 
 /* v19: lyrics preview is a single bottom dock, outside the scroll viewport */
@@ -666,9 +666,7 @@ footer#changes{bottom:calc(var(--preview-dock-height,168px) + 10px)}
 }
 .app.select-open .setting-card .row.select-owner-row .name{color:#fff}
 .app.select-open .setting-card .row.select-owner-row .desc{color:#dbe6f4}
-@media(prefers-reduced-motion:reduce){
- .app.select-open .setting-card.select-owner>.card-motion,.app.select-open .preview.select-owner>.card-motion{transform:scale(1)!important}
-}
+html.reduce-motion .app.select-open .setting-card.select-owner>.card-motion,html.reduce-motion .app.select-open .preview.select-owner>.card-motion{transform:scale(1)!important}
 
 
 /* v21: style preview is normal content inside Display, not a fixed dock. */
@@ -809,9 +807,7 @@ footer#changes,.app.program-mode footer#changes{bottom:16px}
  #panel-display>.preview>.card-motion,#panel-type>.font-preview>.card-motion{padding:7px 10px 6px}
  .preview-edge-soft{height:10px}
 }
-@media(prefers-reduced-motion:reduce){
- #panel-display>.preview>.card-motion,#panel-type>.font-preview>.card-motion{transform:scale(1)!important;transition:none!important}
-}
+html.reduce-motion #panel-display>.preview>.card-motion,html.reduce-motion #panel-type>.font-preview>.card-motion{transform:scale(1)!important;transition:none!important}
 
 /* Compact, consistent typography editors; independent B/I/U style buttons */
 .lyric-type-card>.card-motion{padding:13px 15px 14px}
@@ -926,11 +922,9 @@ body{display:block;padding:0;background:#11151b}
  #panel-display>.preview.preview-pinned:hover>.card-motion,#panel-type>.font-preview.preview-pinned:hover>.card-motion,
  .app.select-open #panel-display>.preview.preview-pinned.select-owner>.card-motion,.app.select-open #panel-type>.font-preview.preview-pinned.select-owner>.card-motion{--surface-grow:.5%}
 }
-@media(prefers-reduced-motion:reduce){
- #panel-display>.preview>.card-motion::before,#panel-type>.font-preview>.card-motion::before{
+html.reduce-motion #panel-display>.preview>.card-motion::before,html.reduce-motion #panel-type>.font-preview>.card-motion::before{
   inset:-1px!important;transition:none!important
  }
-}
 .preview-edge-soft{
  -webkit-backdrop-filter:none;backdrop-filter:none;
  -webkit-mask-image:none;mask-image:none
@@ -1026,7 +1020,9 @@ body.window-maximized .resize-grip{display:none}
 <button class="window-btn" id="close" aria-label="关闭设置" title="关闭设置"><svg viewBox="0 0 18 18" fill="none"><path d="m5 5 8 8m0-8-8 8"/></svg></button></div><div id="page-surface" class="page-surface"><main id="content" tabindex="0" aria-label="设置内容"><div id="lyrics-stack">
 <section class="panel settings-section" id="panel-display" aria-labelledby="section-display-title"><div class="section-heading"><h2 class="section-title" id="section-display-title">显示与位置</h2><p class="lead">设置歌词在任务栏中的显示方式和位置</p></div><section class="preview" aria-label="模拟任务栏排版预览"><div class="preview-top"><div class="preview-title">排版预览</div><div class="preview-tools"><select id="sim-layout" aria-label="模拟任务栏图标布局" title="选择预览中的图标布局"><option value="left">左侧图标</option><option value="center">居中图标</option><option value="crowded">拥挤任务栏</option></select><button class="btn" id="sample-step">切行预览</button></div></div>
 <div class="mockbar"><div class="mock-icons" id="mock-icons" aria-hidden="true"><i class='mini-icon'></i><i class='mini-icon'></i><i class='mini-icon'></i><i class='mini-icon'></i><i class='mini-icon'></i><i class='mini-icon'></i></div><div class="mock-tray" aria-hidden="true"><i class="tray-dot"></i><i class="tray-dot"></i><i class="tray-dot"></i><span class="clock">20:48</span></div><div class="lyric-area" id="lyric-area" aria-hidden="true"><div class="slot active" id="slot0"><div class="line"></div><div class="subline"></div></div><div class="slot" id="slot1"><div class="line"></div><div class="subline"></div></div></div></div>
-<div class="preview-bottom"><span class="status" id="status" aria-live="polite"></span></div></section><section class="setting-card"><p class="group">任务栏布局</p><div class="row"><div class="row-label"><label class="name" for="ShowLyrics">显示歌词</label><span class="desc" id="ShowLyrics-desc">在任务栏上显示当前播放的歌词</span></div><div class="switch-line control"><button id="ShowLyrics" class="switch" role="switch" data-key="ShowLyrics" aria-label="显示歌词" aria-describedby="ShowLyrics-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="AutoAvoid">自动避让</label><span class="desc" id="AutoAvoid-desc">歌词优先居中并在中线被占用时避让到安全空档</span></div><div class="switch-line control"><button id="AutoAvoid" class="switch" role="switch" data-key="AutoAvoid" aria-label="自动避让" aria-describedby="AutoAvoid-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="Alignment">对齐方式</label><span class="desc" id="Alignment-desc">居中以当前任务栏的物理中线为准</span></div><div class="seg control" id="alignment-track" role="group" aria-label="对齐方式"><span class="align-pill" id="alignment-pill" aria-hidden="true"></span><button data-align="Left" aria-pressed="false">左</button><button data-align="Center" aria-pressed="true">居中</button><button data-align="Right" aria-pressed="false">右</button></div></div></section><section class="setting-card"><p class="group">歌词内容与切换</p><div class="row"><div class="row-label"><label class="name" for="Secondary">次行显示</label><span class="desc" id="Secondary-desc">没有译文时可以自动显示下一句歌词</span></div><select class="control" id="Secondary" data-key="Secondary"><option value="TranslationThenNext">优先显示译文否则显示下一句</option><option value="TranslationOnly">仅显示译文</option><option value="NextOnly">仅显示下一句</option><option value="None">不显示次行</option></select></div><div class="row"><div class="row-label"><label class="name" for="ShowTitleCard">显示歌名开场</label><span class="desc" id="ShowTitleCard-desc">歌曲开始前显示歌名和歌手</span></div><div class="switch-line control"><button id="ShowTitleCard" class="switch" role="switch" data-key="ShowTitleCard" aria-label="显示歌名开场" aria-describedby="ShowTitleCard-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="Animate">切行切换动画</label><span class="desc" id="Animate-desc">切换歌词时渐入渐出并轻微滑动</span></div><div class="switch-line control"><button id="Animate" class="switch" role="switch" data-key="Animate" aria-label="切行切换动画" aria-describedby="Animate-desc"></button></div></div></section></section><section class="panel settings-section" id="panel-type" aria-labelledby="section-type-title"><div class="section-heading"><h2 class="section-title" id="section-type-title">文字与外观</h2><p class="lead">分别调整两行歌词的文字样式和颜色</p></div><section class="preview font-preview" id="font-preview" aria-label="字体预览"><div class="preview-top"><div class="preview-title">字体预览</div></div><div class="font-preview-stage"><div id="font-sample-primary" class="font-sample-line" aria-label="主歌词字体示例">微光 Light</div><div id="font-sample-secondary" class="font-sample-line" aria-label="次行字体示例">回声 Echo</div></div></section><section class="setting-card font-card"><p class="group">通用字体</p><div class="row"><div class="row-label"><label class="name" for="FontFamily">字体</label><span class="desc" id="FontFamily-desc">两行歌词共用字体并随 Windows DPI 自动缩放</span></div><select class="control" id="FontFamily" data-key="FontFamily"><option>Microsoft YaHei UI</option><option>Microsoft YaHei</option><option>DengXian</option><option>SimHei</option><option>SimSun</option><option>KaiTi</option><option>Segoe UI</option><option>Arial</option></select></div></section><section class="setting-card lyric-type-card" id="primary-lyric-card" aria-label="主歌词"><p class="group">主歌词</p><div class="type-editor"><div class="row type-field"><div class="row-label"><label class="name" for="PrimarySize">字号</label></div><div class="number-entry control"><input id="PrimarySize" data-key="PrimarySize" data-style-number type="number" min="6" max="30" step="0.5" aria-label="字号"><span class="number-unit">pt</span><div class="number-steps"><button type="button" class="number-step" data-number-step="PrimarySize" data-direction="1" title="增加字号" aria-label="增加字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="PrimarySize" data-direction="-1" title="减少字号" aria-label="减少字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div><div class="row type-field"><div class="row-label"><span class="name">字体样式</span></div><div class="style-buttons control" role="group" aria-label="主歌词字体样式"><button type="button" class="style-toggle" id="PrimaryBold" data-style-key="PrimaryBold" data-style-kind="bold" aria-pressed="false" title="粗体" aria-label="粗体">B</button><button type="button" class="style-toggle" id="PrimaryItalic" data-style-key="PrimaryItalic" data-style-kind="italic" aria-pressed="false" title="斜体" aria-label="斜体">I</button><button type="button" class="style-toggle" id="PrimaryUnderline" data-style-key="PrimaryUnderline" data-style-kind="underline" aria-pressed="false" title="下划线" aria-label="下划线">U</button></div></div><div class="row type-field"><div class="row-label"><label class="name" for="PrimaryColor">颜色</label></div><div class="color-control control"><input id="PrimaryColor" data-key="PrimaryColor" type="color" aria-label="颜色"><output data-output="PrimaryColor"></output></div></div></div></section><section class="setting-card lyric-type-card" id="secondary-lyric-card" aria-label="副歌词"><p class="group">副歌词</p><div class="type-editor"><div class="row type-field"><div class="row-label"><label class="name" for="SecondarySize">字号</label></div><div class="number-entry control"><input id="SecondarySize" data-key="SecondarySize" data-style-number type="number" min="6" max="26" step="0.5" aria-label="字号"><span class="number-unit">pt</span><div class="number-steps"><button type="button" class="number-step" data-number-step="SecondarySize" data-direction="1" title="增加字号" aria-label="增加字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="SecondarySize" data-direction="-1" title="减少字号" aria-label="减少字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div><div class="row type-field"><div class="row-label"><span class="name">字体样式</span></div><div class="style-buttons control" role="group" aria-label="副歌词字体样式"><button type="button" class="style-toggle" id="SecondaryBold" data-style-key="SecondaryBold" data-style-kind="bold" aria-pressed="false" title="粗体" aria-label="粗体">B</button><button type="button" class="style-toggle" id="SecondaryItalic" data-style-key="SecondaryItalic" data-style-kind="italic" aria-pressed="false" title="斜体" aria-label="斜体">I</button><button type="button" class="style-toggle" id="SecondaryUnderline" data-style-key="SecondaryUnderline" data-style-kind="underline" aria-pressed="false" title="下划线" aria-label="下划线">U</button></div></div><div class="row type-field"><div class="row-label"><label class="name" for="SecondaryColor">颜色</label></div><div class="color-control control"><input id="SecondaryColor" data-key="SecondaryColor" type="color" aria-label="颜色"><output data-output="SecondaryColor"></output></div></div><div class="row type-field"><div class="row-label"><label class="name" for="SecondaryOpacity">不透明度</label></div><div class="number-entry control"><input id="SecondaryOpacity" data-key="SecondaryOpacity" data-style-number type="number" min="10" max="100" step="1" aria-label="不透明度"><span class="number-unit">%</span><div class="number-steps"><button type="button" class="number-step" data-number-step="SecondaryOpacity" data-direction="1" title="增加不透明度" aria-label="增加不透明度"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="SecondaryOpacity" data-direction="-1" title="减少不透明度" aria-label="减少不透明度"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div></div></section></section><section class="panel settings-section" id="panel-sync" aria-labelledby="section-sync-title"><div class="section-heading"><h2 class="section-title" id="section-sync-title">歌词同步</h2><p class="lead">仅跟随网易云音乐，拖动进度条后自动校准</p></div><section class="setting-card"><p class="group">同步</p><div class="row"><div class="row-label"><label class="name" for="LyricOffsetMs">歌词偏移</label><span class="desc" id="LyricOffsetMs-desc">以毫秒为单位输入正值提前歌词或负值延后歌词</span></div><div class="offset control"><input id="LyricOffsetMs" data-key="LyricOffsetMs" type="range" min="-5000" max="5000" step="50" aria-label="歌词偏移滑块"><input type="number" id="offset-number" data-key="LyricOffsetMs" min="-5000" max="5000" step="50" aria-label="歌词偏移毫秒"></div></div></section></section></div><section class="panel settings-section" id="panel-settings" aria-labelledby="section-settings-title" hidden><div class="section-heading"><h2 class="section-title" id="section-settings-title">设置</h2><p class="lead">管理系统行为、版本更新和本地维护功能</p></div><section class="setting-card"><p class="group">系统行为</p><div class="row"><div class="row-label"><label class="name" for="HideWhenFullscreen">全屏应用时隐藏</label><span class="desc" id="HideWhenFullscreen-desc">全屏应用中暂时隐藏歌词而普通窗口不受影响</span></div><div class="switch-line control"><button id="HideWhenFullscreen" class="switch" role="switch" data-key="HideWhenFullscreen" aria-label="全屏应用时隐藏" aria-describedby="HideWhenFullscreen-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="AutoStart">开机自启</label><span class="desc" id="AutoStart-desc">登录 Windows 后自动启动应用</span></div><div class="switch-line control"><button id="AutoStart" class="switch" role="switch" data-key="AutoStart" aria-label="开机自启" aria-describedby="AutoStart-desc"></button></div></div></section><section class="setting-card"><p class="group">版本与更新</p>
+<div class="preview-bottom"><span class="status" id="status" aria-live="polite"></span></div></section><section class="setting-card"><p class="group">任务栏布局</p><div class="row"><div class="row-label"><label class="name" for="ShowLyrics">显示歌词</label><span class="desc" id="ShowLyrics-desc">在任务栏上显示当前播放的歌词</span></div><div class="switch-line control"><button id="ShowLyrics" class="switch" role="switch" data-key="ShowLyrics" aria-label="显示歌词" aria-describedby="ShowLyrics-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="AutoAvoid">自动避让</label><span class="desc" id="AutoAvoid-desc">歌词优先居中并在中线被占用时避让到安全空档</span></div><div class="switch-line control"><button id="AutoAvoid" class="switch" role="switch" data-key="AutoAvoid" aria-label="自动避让" aria-describedby="AutoAvoid-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="Alignment">对齐方式</label><span class="desc" id="Alignment-desc">居中以当前任务栏的物理中线为准</span></div><div class="seg control" id="alignment-track" role="group" aria-label="对齐方式"><span class="align-pill" id="alignment-pill" aria-hidden="true"></span><button data-align="Left" aria-pressed="false">左</button><button data-align="Center" aria-pressed="true">居中</button><button data-align="Right" aria-pressed="false">右</button></div></div></section><section class="setting-card"><p class="group">歌词内容与切换</p><div class="row"><div class="row-label"><label class="name" for="Secondary">次行显示</label><span class="desc" id="Secondary-desc">没有译文时可以自动显示下一句歌词</span></div><select class="control" id="Secondary" data-key="Secondary"><option value="TranslationThenNext">优先显示译文否则显示下一句</option><option value="TranslationOnly">仅显示译文</option><option value="NextOnly">仅显示下一句</option><option value="None">不显示次行</option></select></div><div class="row"><div class="row-label"><label class="name" for="ShowTitleCard">显示歌名开场</label><span class="desc" id="ShowTitleCard-desc">歌曲开始前显示歌名和歌手</span></div><div class="switch-line control"><button id="ShowTitleCard" class="switch" role="switch" data-key="ShowTitleCard" aria-label="显示歌名开场" aria-describedby="ShowTitleCard-desc"></button></div></div><div class="row"><div class="row-label"><label class="name" for="Animate">切行切换动画</label><span class="desc" id="Animate-desc">切换歌词时渐入渐出并轻微滑动</span></div><div class="switch-line control"><button id="Animate" class="switch" role="switch" data-key="Animate" aria-label="切行切换动画" aria-describedby="Animate-desc"></button></div></div></section></section><section class="panel settings-section" id="panel-type" aria-labelledby="section-type-title"><div class="section-heading"><h2 class="section-title" id="section-type-title">文字与外观</h2><p class="lead">分别调整两行歌词的文字样式和颜色</p></div><section class="preview font-preview" id="font-preview" aria-label="字体预览"><div class="preview-top"><div class="preview-title">字体预览</div></div><div class="font-preview-stage"><div id="font-sample-primary" class="font-sample-line" aria-label="主歌词字体示例">微光 Light</div><div id="font-sample-secondary" class="font-sample-line" aria-label="次行字体示例">回声 Echo</div></div></section><section class="setting-card font-card"><p class="group">通用字体</p><div class="row"><div class="row-label"><label class="name" for="FontFamily">字体</label><span class="desc" id="FontFamily-desc">两行歌词共用字体并随 Windows DPI 自动缩放</span></div><select class="control" id="FontFamily" data-key="FontFamily"><option>Microsoft YaHei UI</option><option>Microsoft YaHei</option><option>DengXian</option><option>SimHei</option><option>SimSun</option><option>KaiTi</option><option>Segoe UI</option><option>Arial</option></select></div></section><section class="setting-card lyric-type-card" id="primary-lyric-card" aria-label="主歌词"><p class="group">主歌词</p><div class="type-editor"><div class="row type-field"><div class="row-label"><label class="name" for="PrimarySize">字号</label></div><div class="number-entry control"><input id="PrimarySize" data-key="PrimarySize" data-style-number type="number" min="6" max="30" step="0.5" aria-label="字号"><span class="number-unit">pt</span><div class="number-steps"><button type="button" class="number-step" data-number-step="PrimarySize" data-direction="1" title="增加字号" aria-label="增加字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="PrimarySize" data-direction="-1" title="减少字号" aria-label="减少字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div><div class="row type-field"><div class="row-label"><span class="name">字体样式</span></div><div class="style-buttons control" role="group" aria-label="主歌词字体样式"><button type="button" class="style-toggle" id="PrimaryBold" data-style-key="PrimaryBold" data-style-kind="bold" aria-pressed="false" title="粗体" aria-label="粗体">B</button><button type="button" class="style-toggle" id="PrimaryItalic" data-style-key="PrimaryItalic" data-style-kind="italic" aria-pressed="false" title="斜体" aria-label="斜体">I</button><button type="button" class="style-toggle" id="PrimaryUnderline" data-style-key="PrimaryUnderline" data-style-kind="underline" aria-pressed="false" title="下划线" aria-label="下划线">U</button></div></div><div class="row type-field"><div class="row-label"><label class="name" for="PrimaryColor">颜色</label></div><div class="color-control control"><input id="PrimaryColor" data-key="PrimaryColor" type="color" aria-label="颜色"><output data-output="PrimaryColor"></output></div></div></div></section><section class="setting-card lyric-type-card" id="secondary-lyric-card" aria-label="副歌词"><p class="group">副歌词</p><div class="type-editor"><div class="row type-field"><div class="row-label"><label class="name" for="SecondarySize">字号</label></div><div class="number-entry control"><input id="SecondarySize" data-key="SecondarySize" data-style-number type="number" min="6" max="26" step="0.5" aria-label="字号"><span class="number-unit">pt</span><div class="number-steps"><button type="button" class="number-step" data-number-step="SecondarySize" data-direction="1" title="增加字号" aria-label="增加字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="SecondarySize" data-direction="-1" title="减少字号" aria-label="减少字号"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div><div class="row type-field"><div class="row-label"><span class="name">字体样式</span></div><div class="style-buttons control" role="group" aria-label="副歌词字体样式"><button type="button" class="style-toggle" id="SecondaryBold" data-style-key="SecondaryBold" data-style-kind="bold" aria-pressed="false" title="粗体" aria-label="粗体">B</button><button type="button" class="style-toggle" id="SecondaryItalic" data-style-key="SecondaryItalic" data-style-kind="italic" aria-pressed="false" title="斜体" aria-label="斜体">I</button><button type="button" class="style-toggle" id="SecondaryUnderline" data-style-key="SecondaryUnderline" data-style-kind="underline" aria-pressed="false" title="下划线" aria-label="下划线">U</button></div></div><div class="row type-field"><div class="row-label"><label class="name" for="SecondaryColor">颜色</label></div><div class="color-control control"><input id="SecondaryColor" data-key="SecondaryColor" type="color" aria-label="颜色"><output data-output="SecondaryColor"></output></div></div><div class="row type-field"><div class="row-label"><label class="name" for="SecondaryOpacity">不透明度</label></div><div class="number-entry control"><input id="SecondaryOpacity" data-key="SecondaryOpacity" data-style-number type="number" min="10" max="100" step="1" aria-label="不透明度"><span class="number-unit">%</span><div class="number-steps"><button type="button" class="number-step" data-number-step="SecondaryOpacity" data-direction="1" title="增加不透明度" aria-label="增加不透明度"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 6 4-4 4 4"/></svg></button><button type="button" class="number-step" data-number-step="SecondaryOpacity" data-direction="-1" title="减少不透明度" aria-label="减少不透明度"><svg viewBox="0 0 12 9" aria-hidden="true"><path d="m2 3 4 4 4-4"/></svg></button></div></div></div></div></section></section><section class="panel settings-section" id="panel-sync" aria-labelledby="section-sync-title"><div class="section-heading"><h2 class="section-title" id="section-sync-title">歌词同步</h2><p class="lead">仅跟随网易云音乐，拖动进度条后自动校准</p></div><section class="setting-card"><p class="group">同步</p><div class="row"><div class="row-label"><label class="name" for="LyricOffsetMs">歌词偏移</label><span class="desc" id="LyricOffsetMs-desc">以毫秒为单位输入正值提前歌词或负值延后歌词</span></div><div class="offset control"><input id="LyricOffsetMs" data-key="LyricOffsetMs" type="range" min="-5000" max="5000" step="50" aria-label="歌词偏移滑块"><input type="number" id="offset-number" data-key="LyricOffsetMs" min="-5000" max="5000" step="50" aria-label="歌词偏移毫秒"></div></div></section></section></div><section class="panel settings-section" id="panel-settings" aria-labelledby="section-settings-title" hidden><div class="section-heading"><h2 class="section-title" id="section-settings-title">设置</h2><p class="lead">管理系统行为、版本更新和本地维护功能</p></div><section class="setting-card"><p class="group">系统行为</p><div class="row"><div class="row-label"><label class="name" for="HideWhenFullscreen">全屏应用时隐藏</label><span class="desc" id="HideWhenFullscreen-desc">全屏应用中暂时隐藏歌词而普通窗口不受影响</span></div><div class="switch-line control"><button id="HideWhenFullscreen" class="switch" role="switch" data-key="HideWhenFullscreen" aria-label="全屏应用时隐藏" aria-describedby="HideWhenFullscreen-desc"></button></div></div>
+<div class="row"><div class="row-label"><label class="name" for="SettingsMotion">设置页动效</label><span class="desc">控制页面切换和控件动画，不影响任务栏歌词</span></div><select class="control" id="SettingsMotion" data-key="SettingsMotion"><option value="System">跟随系统</option><option value="On">开启</option><option value="Off">关闭</option></select></div>
+<div class="row"><div class="row-label"><label class="name" for="AutoStart">开机自启</label><span class="desc" id="AutoStart-desc">登录 Windows 后自动启动应用</span></div><div class="switch-line control"><button id="AutoStart" class="switch" role="switch" data-key="AutoStart" aria-label="开机自启" aria-describedby="AutoStart-desc"></button></div></div></section><section class="setting-card"><p class="group">版本与更新</p>
 <div class="row"><div class="row-label"><label class="name" for="AutoCheckUpdates">自动检查版本更新</label><span class="desc" id="AutoCheckUpdates-desc">启动后及每隔 24 小时检查，仅在有新版时提醒</span></div><div class="switch-line control"><button id="AutoCheckUpdates" class="switch" role="switch" data-key="AutoCheckUpdates" aria-label="自动检查版本更新" aria-describedby="AutoCheckUpdates-desc"></button></div></div>
 <div class="row"><div class="row-label"><span class="name">程序版本</span><span class="desc" id="installedVersion">查询 GitHub 正式版</span></div><button class="btn control" id="checkUpdates">检查更新</button></div>
 <div class="row"><div class="row-label"><span class="name">版本历史</span><span class="desc">查看各版本的发布说明</span></div><button class="btn control" id="changelog">更新日志</button></div></section>
@@ -1061,7 +1057,7 @@ body.window-maximized .resize-grip{display:none}
  </div>
 </dialog>
 <script>(()=>{
-const defaults={ShowLyrics:true,ShowTitleCard:true,Animate:true,AutoAvoid:true,Secondary:"TranslationThenNext",FontFamily:"Microsoft YaHei UI",PrimarySize:10.5,SecondarySize:9,PrimaryBold:true,PrimaryItalic:false,PrimaryUnderline:false,SecondaryBold:false,SecondaryItalic:false,SecondaryUnderline:false,PrimaryColor:"#FFFFFF",SecondaryColor:"#FFFFFF",SecondaryOpacity:72,Alignment:"Center",LyricOffsetMs:0,HideWhenFullscreen:true,AutoStart:false,AutoCheckUpdates:false};
+const defaults={ShowLyrics:true,ShowTitleCard:true,Animate:true,AutoAvoid:true,Secondary:"TranslationThenNext",FontFamily:"Microsoft YaHei UI",PrimarySize:10.5,SecondarySize:9,PrimaryBold:true,PrimaryItalic:false,PrimaryUnderline:false,SecondaryBold:false,SecondaryItalic:false,SecondaryUnderline:false,PrimaryColor:"#FFFFFF",SecondaryColor:"#FFFFFF",SecondaryOpacity:72,Alignment:"Center",LyricOffsetMs:0,HideWhenFullscreen:true,AutoStart:false,AutoCheckUpdates:false,SettingsMotion:"System"};
 let state={...defaults},confirmed={...defaults},active=0,slot=0,timer=0;
 let bridgeReady=false,lastSent="",nextRequest=0,lastEditRequest=0,pendingAction=null,pendingTimer=0;
 const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],tabs=q(".tabs .tab"),panels=q("#lyrics-stack>.panel"),examples=[["沿着微光前行","Follow the quiet light","让风带走喧嚣"],["让风带走喧嚣","Let the noise drift away","向清晨缓缓走去"]];
@@ -1069,6 +1065,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
 
 
  const pageSurface=$("page-surface"),pageMedia=matchMedia("(prefers-reduced-motion: reduce)");
+ let reducedMotion=false;
  let scrollJob=null,scrollEpoch=0,spyFrame=0,lastSpyTop=0,tailFrame=0;
  let programMode=false,savedLyricsScroll=0,savedLyricsActive=0,savedProgramScroll=0,subpageMotion=null;
  const settingsButton=$("tab-settings"),lyricsStack=$("lyrics-stack"),programPanel=$("panel-settings");
@@ -1122,7 +1119,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
 
  function animateSubpage(target){
   if(subpageMotion){subpageMotion.cancel();subpageMotion=null}
-  if(pageMedia.matches)return;
+  if(reducedMotion)return;
   const a=target.animate([{opacity:.48},{opacity:1}],{duration:180,easing:"cubic-bezier(.16,.78,.23,1)",fill:"none"});
   subpageMotion=a;a.finished.then(()=>{if(subpageMotion===a)subpageMotion=null}).catch(()=>{});
  }
@@ -1154,7 +1151,7 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   const start=scrollContent.scrollTop;
   const target=Math.min(sectionOffset(i),Math.max(0,scrollContent.scrollHeight-scrollContent.clientHeight));
   const delta=target-start,token=++scrollEpoch;
-  if(pageMedia.matches||Math.abs(delta)<1){scrollContent.scrollTop=target;queueSectionSpy(true);return}
+  if(reducedMotion||Math.abs(delta)<1){scrollContent.scrollTop=target;queueSectionSpy(true);return}
   const duration=Math.min(365,Math.max(200,155+Math.abs(delta)*.12)),begin=performance.now();
   scrollJob={token,target,frame:0};
   const tick=now=>{
@@ -1168,10 +1165,21 @@ const $=id=>document.getElementById(id),q=s=>[...document.querySelectorAll(s)],t
   };
   scrollJob.frame=requestAnimationFrame(tick);
  }
- pageMedia.addEventListener("change",e=>{
-  if(e.matches&&scrollJob){const target=scrollJob.target;stopSectionScroll();scrollContent.scrollTop=target;queueSectionSpy(true)}
-  if(e.matches&&subpageMotion){subpageMotion.cancel();subpageMotion=null}
- });
+ function syncMotion(){
+  const reduce=state.SettingsMotion==="Off"||(state.SettingsMotion==="System"&&pageMedia.matches);
+  if(reduce===reducedMotion)return;
+  reducedMotion=reduce;
+  document.documentElement.classList.toggle("reduce-motion",reduce);
+  if(!reduce)return;
+  if(scrollJob){const target=scrollJob.target;stopSectionScroll();scrollContent.scrollTop=target;queueSectionSpy(true)}
+  if(subpageMotion){subpageMotion.cancel();subpageMotion=null}
+  q(".switch").forEach(stopSwitch);
+  if(currentSelect){
+   if(currentSelect.closing)finishSelect(currentSelect);
+   else{stopSelectAnimation(currentSelect);positionSelect(currentSelect)}
+  }
+ }
+ pageMedia.addEventListener("change",syncMotion);
 
  tabs.forEach((b,i)=>{b.addEventListener("click",()=>page(i));b.addEventListener("keydown",e=>{const m={ArrowDown:(i+1)%3,ArrowRight:(i+1)%3,ArrowUp:(i+2)%3,ArrowLeft:(i+2)%3,Home:0,End:2};if(m[e.key]!==undefined){e.preventDefault();page(m[e.key],true)}})});
 function tell(msg){const t=$("toast");clearTimeout(timer);t.textContent=msg;t.classList.add("shown");timer=setTimeout(()=>t.classList.remove("shown"),1800)}
@@ -1182,6 +1190,7 @@ function syncDirty(){
  const wasDirty=$("app").classList.contains("dirty");$("app").classList.toggle("dirty",changed);bar.inert=!changed;bar.setAttribute("aria-hidden",String(!changed));if(changed!==wasDirty){changeAnnounce.textContent=changed?"设置已修改":"";queueChangeFloat();if(changed)requestAnimationFrame(ensureFocusedChangeSpace)}
 }
 function sync(){
+ syncMotion();
  q("[data-key]").forEach(el=>{const k=el.dataset.key,v=state[k];if(el.classList.contains("switch")){if(el.getAttribute("aria-checked")!==String(v)&&activeSwitchButton!==el)stopSwitch(el);el.setAttribute("aria-checked",String(v))}else if(document.activeElement!==el||el.type!=="number"){el.value=v}});
  q("[data-style-key]").forEach(el=>el.setAttribute("aria-pressed",String(!!state[el.dataset.styleKey])));
   q("[data-number-step]").forEach(b=>{const el=$(b.dataset.numberStep),v=Number(state[el.dataset.key]);b.disabled=Number(b.dataset.direction)>0?v>=Number(el.max):v<=Number(el.min)});
@@ -1219,7 +1228,7 @@ function sync(){
 }
 
 
-const switchMotion=new WeakMap(),reduceShake=matchMedia("(prefers-reduced-motion: reduce)");
+const switchMotion=new WeakMap();
 let activeSwitchButton=null;
 function readMatrix(node){const t=getComputedStyle(node).transform;return t==="none"?new DOMMatrix():new DOMMatrix(t)}
 function captureSwitch(button){
@@ -1235,7 +1244,7 @@ function switchTransform(x,sx=1,sy=1){return "translateX("+x+"px) scale("+sx+","
 function animateSwitch(button,start){
  const skin=button.querySelector(".switch-visual"),knob=button.querySelector(".switch-knob"),fill=button.querySelector(".switch-fill");
  stopSwitch(button);
- if(reduceShake.matches||!knob.animate)return;
+ if(reducedMotion||!knob.animate)return;
  const on=button.getAttribute("aria-checked")==="true",targetColor=on?"#182238":"#b3bdcc";
  let moves;
  if(on){
@@ -1266,7 +1275,6 @@ function animateSwitch(button,start){
  switchMotion.set(button,moves);
  Promise.all(moves.map(a=>a.finished.catch(()=>{}))).then(()=>{if(switchMotion.get(button)===moves)switchMotion.delete(button)})
 }
-reduceShake.addEventListener("change",()=>{if(reduceShake.matches)q(".switch").forEach(stopSwitch)});
 q(".switch").forEach(el=>{
  const skin=document.createElement("span");skin.className="switch-visual";skin.setAttribute("aria-hidden","true");
  const fill=document.createElement("span");fill.className="switch-fill";
@@ -1696,7 +1704,7 @@ q(".setting-card,.preview").forEach(card=>{
  }
  function animateSelect(d,from,to,closing){
   stopSelectAnimation(d);d.pop.style.height=from+"px";
-  if(pageMedia.matches||Math.abs(from-to)<.5){
+  if(reducedMotion||Math.abs(from-to)<.5){
    d.pop.style.height=to+"px";
    if(closing)finishSelect(d);
    return;
@@ -1773,7 +1781,6 @@ q(".setting-card,.preview").forEach(card=>{
  });
  document.addEventListener("pointerdown",e=>{const d=currentSelect;if(d&&!d.button.contains(e.target)&&!d.pop.contains(e.target))closeCurrentSelect()},{capture:true});
  document.addEventListener("focusin",e=>{const d=currentSelect;if(d&&!d.button.contains(e.target)&&!d.pop.contains(e.target))closeCurrentSelect()});
- pageMedia.addEventListener("change",e=>{if(e.matches&&currentSelect){if(currentSelect.closing)finishSelect(currentSelect);else{stopSelectAnimation(currentSelect);positionSelect(currentSelect)}}});
 
  const changeFloat=$("changes"),changeAnnounce=$("change-announcer");
  let changeFloatFrame=0;

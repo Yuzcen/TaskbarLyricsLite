@@ -29,6 +29,8 @@ try
         }
         """);
     var old = SettingsStore.Load();
+    Check(old.SettingsMotion == MotionMode.System, "legacy motion follows Windows");
+    old.SettingsMotion = MotionMode.On;
     Check(!old.ShowLyrics && !old.ShowTitleCard && !old.Animate, "legacy bools");
     Check(old.Secondary == SecondaryMode.NextOnly, "legacy mode");
     Check(old.FontFamily == "Segoe UI" && old.PrimarySize == 16.5f && old.SecondarySize == 11f, "legacy font sizes");
@@ -46,6 +48,10 @@ try
     Check(SettingsStore.TrySave(old, out var error) && error is null, "save succeeds");
     Check(!File.ReadAllText(AppPaths.SettingsFile).Contains("IncludeOtherPlayers"), "legacy player opt-in is ignored");
     var newer = SettingsStore.Load();
+    Check(newer.SettingsMotion == MotionMode.On && !newer.Animate, "independent settings motion saved");
+    newer.SettingsMotion = (MotionMode)999;
+    newer.Normalize();
+    Check(newer.SettingsMotion == MotionMode.System, "invalid motion mode follows Windows");
     Check(newer.PrimaryItalic && newer.PrimaryUnderline && newer.SecondaryItalic && !newer.SecondaryUnderline, "B/I/U persisted separately");
     Check(!newer.AutoAvoid && newer.Alignment == TaskbarLyricsLite.TextAlignment.Right, "stored alignment retained");
     Check(newer.PrimaryColor == old.PrimaryColor && newer.LyricOffsetMs == old.LyricOffsetMs && newer.AutoStart == old.AutoStart, "existing fields roundtrip");
