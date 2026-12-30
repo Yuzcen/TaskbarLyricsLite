@@ -252,6 +252,11 @@ internal sealed class WebSettingsForm : Form
                 case "settingsApplied":
                     _ = PresentFirstFrameAsync();
                     break;
+                case "license":
+                    var licenseKind = root.GetProperty("kind").GetString();
+                    if (licenseKind is "mit" or "thirdParty")
+                        Post(new { type = "license", kind = licenseKind, text = OpenSourceLicenses.Read(licenseKind == "thirdParty") });
+                    break;
                 case "preview":
                     var next = ReadSettings(root);
                     _session.Preview(next);

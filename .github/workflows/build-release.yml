@@ -14,6 +14,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      sha256: ${{ steps.publish.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,6 +53,7 @@ jobs:
           dotnet build tools/shot/shot.csproj -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish framework-dependent Windows x64
+        id: publish
         shell: pwsh
         run: |
           dotnet publish src/TaskbarLyricsLite/TaskbarLyricsLite.csproj -c Release -r win-x64 --self-contained false `
@@ -64,10 +67,17 @@ jobs:
           }
           $exe = Get-Item -LiteralPath dist/TaskbarLyricsLite.exe
           if ($exe.Length -le 0) { throw 'Published executable is empty.' }
+
+          $generatedNotices = Join-Path $env:RUNNER_TEMP 'TaskbarLyricsLite-third-party-notices.txt'
+          & ./scripts/Write-ThirdPartyNotices.ps1 -Executable $exe.FullName -OutputPath $generatedNotices
+          $noticeSource = Get-Content -LiteralPath THIRD-PARTY-NOTICES.txt -Raw -Encoding utf8
+          $noticeFromBundle = Get-Content -LiteralPath $generatedNotices -Raw -Encoding utf8
+          if ($noticeSource.Replace("`r`n", "`n") -cne $noticeFromBundle.Replace("`r`n", "`n")) {
+            throw 'The third-party notices embedded at build time need to be updated for this bundle.'
+          }
+
           $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  TaskbarLyricsLite.exe" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
-          Copy-Item -LiteralPath LICENSE -Destination dist/LICENSE
-          & ./scripts/Write-ThirdPartyNotices.ps1 -Executable dist/TaskbarLyricsLite.exe -OutputPath dist/THIRD-PARTY-NOTICES.txt
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
       - name: Smoke test portable demo
         shell: pwsh
         run: |
@@ -100,11 +110,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: TaskbarLyricsLite-win-x64
-          path: |
-            dist/TaskbarLyricsLite.exe
-            dist/SHA256SUMS.txt
-            dist/LICENSE
-            dist/THIRD-PARTY-NOTICES.txt
+          path: dist/TaskbarLyricsLite.exe
           if-no-files-found: error
 
   release:
@@ -124,10 +130,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          $expected = ((Get-Content dist/SHA256SUMS.txt -Raw) -split '\s+')[0]
           $actual = (Get-FileHash dist/TaskbarLyricsLite.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($expected -ne $actual) { throw 'Executable checksum mismatch.' }
+          if ($env:EXPECTED_SHA256 -cne $actual) { throw 'Executable checksum mismatch.' }
           $tag = $env:GITHUB_REF_NAME
           gh release view $tag --json url 2>$null
           if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite." }
@@ -136,8 +142,10 @@ jobs:
 
           - 下载 TaskbarLyricsLite.exe，双击运行。若提示缺少 .NET，请前往微软官网选择 .NET Desktop Runtime 10 x64，安装后重新启动程序。
           - 目标 Windows API 版本为 19041；推荐仍受支持的 Windows 11 或兼容的 Windows 10 LTSC。
-          - SHA256SUMS.txt 用于校验程序完整性。
-          - LICENSE 为本项目 MIT 许可证；THIRD-PARTY-NOTICES.txt 为随程序分发的第三方组件版权、许可证和通知。
+          - 项目许可证和第三方声明可在「设置 → 开源许可」中查看。
           '@
-          gh release create $tag dist/TaskbarLyricsLite.exe dist/SHA256SUMS.txt dist/LICENSE dist/THIRD-PARTY-NOTICES.txt --verify-tag --title "TaskbarLyricsLite $tag" --notes $notes --generate-notes
+          $notes += "`n`n" + ('- 可执行程序的 SHA-256 为 `{0}`。' -f $actual)
+          $notesFile = Join-Path $env:RUNNER_TEMP 'TaskbarLyricsLite-release-notes.md'
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8
+          gh release create $tag dist/TaskbarLyricsLite.exe --verify-tag --title "TaskbarLyricsLite $tag" --notes-file $notesFile --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

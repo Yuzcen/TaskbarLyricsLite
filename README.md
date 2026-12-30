@@ -57,6 +57,7 @@ Windows x64 单文件版需要微软 [.NET 10 桌面运行时（x64）](https://
 | 字体与外观 | 字体、主歌词与次歌词字号、粗体 / 斜体 / 下划线、颜色、次行透明度、对齐方式 |
 | 同步与行为 | 歌词偏移（毫秒，用来微调固定的提前或延迟）、全屏时自动隐藏、开机自启 |
 | 版本与更新 | 自动检查版本更新、检查更新、更新日志 |
+| 开源许可 | 离线查看 MIT 许可证和第三方许可证 |
 
 设置窗口里的排版与字体预览使用固定示例文字，不会读取正在播放的歌曲。修改会立刻作用到任务栏歌词，点「完成」后才写入配置；如果改乱了，点「撤销更改」可以回到上次保存的样子，退出时也会询问是否保存未完成的修改。恢复默认设置不会改变开机自启状态。
 
@@ -132,13 +133,9 @@ src/TaskbarLyricsLite/bin/Debug/net10.0-windows10.0.19041.0/win-x64/TaskbarLyric
 dotnet publish src/TaskbarLyricsLite -c Release -r win-x64 --self-contained false `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:DebugType=none -p:DebugSymbols=false -o dist
-
-# 附带项目许可证及实际打包依赖的第三方通知
-Copy-Item LICENSE dist/LICENSE
-pwsh -File scripts/Write-ThirdPartyNotices.ps1 -Executable dist/TaskbarLyricsLite.exe -OutputPath dist/THIRD-PARTY-NOTICES.txt
 ```
 
-推送到 `main` 或向 `main` 提交 PR 时，GitHub Actions 会自动构建 Windows x64 单文件版本，可在 Actions 的 Artifacts 中下载。发布新版本时，先更新项目文件中的 Version / FileVersion，再把对应的 `v<版本号>` 标签推送到 main 的提交上；构建通过后会自动创建 GitHub Release，附带 EXE、SHA-256 校验文件、本项目 LICENSE 及与实际打包依赖版本对应的 THIRD-PARTY-NOTICES.txt。
+推送到 `main` 或向 `main` 提交 PR 时，GitHub Actions 会自动构建 Windows x64 单文件版本，可在 Actions 的 Artifacts 中下载。发布新版本时，先更新项目文件中的 Version / FileVersion，再把对应的 `v<版本号>` 标签推送到 main 的提交上。构建通过后，GitHub Release 只上传 `TaskbarLyricsLite.exe`，SHA-256 写在发布说明里。
 
 ### 命令行参数
 
@@ -219,4 +216,4 @@ tools/
 
 本项目独立实现的代码与文档采用 [MIT](LICENSE) 许可证。
 
-程序中的 .NET 启动器、Windows SDK、WebView2 SDK、Markdig、UI Automation Interop 等第三方组件仍适用各自的版权、许可与使用及再分发条件，不由本项目 MIT 许可证重新授权。详情见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)；构建和正式发版时自动根据实际程序内的组件版本生成对应通知，使用及再分发须遵守这些第三方条款。
+程序中的 .NET 启动器、Windows SDK、WebView2 SDK、Markdig、UI Automation Interop 等第三方组件仍适用各自的版权、许可与使用及再分发条件。项目许可证与 [第三方声明](THIRD-PARTY-NOTICES.txt) 内嵌在 EXE 中，可在「设置 → 开源许可」中离线查看。CI 会按 EXE 的实际依赖核对内嵌的第三方声明源文件。

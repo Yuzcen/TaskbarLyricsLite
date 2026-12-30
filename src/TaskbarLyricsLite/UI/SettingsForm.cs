@@ -260,6 +260,16 @@ public sealed class SettingsForm : Form
         y = AddRow("自动检查版本更新", _tglAutoCheck, y + 6, "启动后和每隔 24 小时检查，仅发现新版本时提醒。");
         y = AddRow("查看各版本的发布说明", history, y + 6);
 
+        y = AddSection("开源许可", y + 12);
+        var projectLicense = MakeButton("查看", false);
+        var thirdPartyLicense = MakeButton("查看", false);
+        projectLicense.Size = thirdPartyLicense.Size = new Size(108, 30);
+        projectLicense.Click += (_, _) => ShowLicense("MIT 许可证", thirdParty: false);
+        thirdPartyLicense.Click += (_, _) => ShowLicense("第三方许可证", thirdParty: true);
+        Controls.AddRange(new Control[] { projectLicense, thirdPartyLicense });
+        y = AddRow("MIT 许可证", projectLicense, y);
+        y = AddRow("第三方许可证", thirdPartyLicense, y + 6);
+
         var footerY = y + 12;
         AutoScrollMinSize = new Size(0, footerY + 54);
         var btnLogs = MakeButton("打开日志", false);
@@ -279,6 +289,51 @@ public sealed class SettingsForm : Form
         btnDone.Size = new Size(96, 30);
         btnDone.Click += (_, _) => Hide();
         Controls.Add(btnDone);
+    }
+
+    private void ShowLicense(string title, bool thirdParty)
+    {
+        using var dialog = new Form
+        {
+            Text = title,
+            StartPosition = FormStartPosition.CenterParent,
+            ShowInTaskbar = false,
+            MinimizeBox = false,
+            ClientSize = new Size(610, 470),
+            MinimumSize = new Size(350, 260),
+            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleDimensions = new SizeF(96, 96),
+            BackColor = BackColor,
+            Font = Font,
+            Padding = new Padding(14),
+        };
+        var text = new RichTextBox
+        {
+            Text = OpenSourceLicenses.Read(thirdParty),
+            AccessibleName = title,
+            ReadOnly = true,
+            DetectUrls = false,
+            Dock = DockStyle.Fill,
+            ScrollBars = RichTextBoxScrollBars.Vertical,
+            BorderStyle = BorderStyle.None,
+            BackColor = FieldColor,
+            ForeColor = TextColor,
+        };
+        var close = MakeButton("关闭", false);
+        close.DialogResult = DialogResult.Cancel;
+        close.Size = new Size(92, 30);
+        var footer = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 40,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(0, 5, 0, 0),
+        };
+        footer.Controls.Add(close);
+        dialog.Controls.Add(text);
+        dialog.Controls.Add(footer);
+        dialog.CancelButton = close;
+        dialog.ShowDialog(this);
     }
 
     private int AddSection(string title, int y)

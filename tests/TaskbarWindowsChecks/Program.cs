@@ -284,6 +284,10 @@ internal static class Program
 
     private static void CheckSettings()
     {
+        Check(OpenSourceLicenses.Read(thirdParty: false).StartsWith("MIT License", StringComparison.Ordinal),
+            "project MIT text is embedded");
+        Check(OpenSourceLicenses.Read(thirdParty: true).Contains("Microsoft.Web.WebView2", StringComparison.Ordinal),
+            "third-party license notices are embedded");
         // Use the production settings-store JSON options without touching the real profile.
         var options = (JsonSerializerOptions)typeof(SettingsStore).GetField("JsonOptions",
             BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -471,6 +475,35 @@ internal static class Program
                     document.querySelector('#panel-settings .row').contains(el('SettingsMotion')) &&
                     el('AutoCheckUpdates').getAttribute('aria-checked')==='true'
                     """) == "true", "motion slider comes first, update checks enabled");
+                Check(await view.ExecuteScriptAsync("el('panel-settings').lastElementChild===el('license-group')") == "true",
+                    "open-source licenses are the last settings group");
+                await view.ExecuteScriptAsync("el('license-group').scrollIntoView({block:'end'})");
+                await Capture("open-source-licenses");
+                foreach (var (kind, title, thirdParty) in new[]
+                {
+                    ("mit", "MIT 许可证", false),
+                    ("thirdParty", "第三方许可证", true),
+                })
+                {
+                    var trigger = $"document.querySelector('[data-license=\"{kind}\"]')";
+                    await view.ExecuteScriptAsync($"{trigger}.focus();{trigger}.click()");
+                    await WaitFor("el('license-dialog').open && el('license-text').getAttribute('aria-busy')==='false'");
+                    var shownTitle = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-title').textContent"));
+                    var shownText = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-text').textContent"));
+                    Check(shownTitle == title && shownText == OpenSourceLicenses.Read(thirdParty), $"{title} shows the complete embedded text");
+                    if (thirdParty)
+                    {
+                        Check(await view.ExecuteScriptAsync("el('license-text').scrollHeight>el('license-text').clientHeight") == "true",
+                            "long third-party notices are scrollable");
+                        await Capture("third-party-licenses");
+                        await view.ExecuteScriptAsync("el('license-dialog').dispatchEvent(new Event('cancel',{cancelable:true}))");
+                    }
+                    else await view.ExecuteScriptAsync("el('license-close').click()");
+                    await WaitFor($"!el('license-dialog').open && document.activeElement==={trigger}");
+                }
+                Check(!session.Dirty, "viewing licenses leaves the settings draft clean");
+                await view.ExecuteScriptAsync("el('content').scrollTop=0");
+                await WaitFor("el('content').scrollTop===0");
                 // Exercise the transparent range input over the three visible labels.
                 async Task DragMotion(string type, int position)
                 {
@@ -848,11 +881,13 @@ internal static class Program
                             await WaitFor($"Math.abs(el('content').scrollTop-{dpos})<2 && !el('lyrics-stack').style.filter");
                             Check(await view.ExecuteScriptAsync("""
                                 (()=>{
-                                  const port=el('content'),panel=el('panel-settings');
+                                  const port=el('content'),panel=el('panel-settings'),licenses=el('license-group');
                                   port.style.paddingBottom='0px';
+                                  licenses.hidden=true;
                                   el('tab-settings').click();
                                   const transform=panel.style.transform;
                                   const valid=el('scroll-track').hidden && !!transform && wheel(140) && panel.style.transform===transform;
+                                  licenses.hidden=false;
                                   port.style.removeProperty('padding-bottom');
                                   return valid;
                                 })()
