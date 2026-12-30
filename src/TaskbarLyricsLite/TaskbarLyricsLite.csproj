@@ -19,8 +19,8 @@
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <Version>1.0.2</Version>
     <FileVersion>1.0.2.0</FileVersion>
-    <Product>任务栏歌词 Lite</Product>
-    <AssemblyTitle>任务栏歌词 Lite</AssemblyTitle>
+    <Product>$(AssemblyName)</Product>
+    <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
     <Description>基于 SMTC 的轻量任务栏歌词工具，Taskbar-Lyrics 的衍生项目</Description>
     <Company>Taskbar-Lyrics-Lite contributors</Company>
     <Copyright>Copyright (c) 2026 Taskbar-Lyrics-Lite contributors</Copyright>
