@@ -117,7 +117,14 @@ public sealed class OverlayWindow : IDisposable
                 0, 0, 16, 16, IntPtr.Zero, IntPtr.Zero, WindowNative.GetModuleHandle(null), IntPtr.Zero);
             if (_hwnd == IntPtr.Zero)
                 Log.Error("创建覆盖层窗口失败: Win32 错误 " + Marshal.GetLastWin32Error());
-            else s_current = this;
+            else
+            {
+                s_current = this;
+                // 在悬浮任务栏缩略图触发桌面速览时继续合成歌词。
+                var excludeFromPeek = 1;
+                var hr = Native.DwmSetWindowAttribute(_hwnd, Native.DWMWA_EXCLUDED_FROM_PEEK, ref excludeFromPeek, sizeof(int));
+                if (hr < 0) Log.Warn($"无法将歌词层排除在桌面速览淡出之外: HRESULT 0x{hr:X8}");
+            }
         }
         catch (Exception ex)
         {

@@ -10,6 +10,7 @@ internal static class Native
     public const int GWL_STYLE = -16;
     public const long WS_CAPTION = 0x00C00000L;
     public const uint DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     public const int WS_POPUP = unchecked((int)0x80000000);
     public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
