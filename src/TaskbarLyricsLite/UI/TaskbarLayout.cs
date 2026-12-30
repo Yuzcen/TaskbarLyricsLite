@@ -20,6 +20,8 @@ public sealed class TaskbarLayoutInfo
 /// <summary>在主屏任务栏可见控件之间选取安全的歌词区域。失败不等于空白。</summary>
 public static class TaskbarLayout
 {
+    private const string ModernThumbnailClass = "XamlExplorerHostIslandWindow";
+    private const string ClassicThumbnailClass = "TaskListThumbnailWnd";
     private static IUIAutomation? _uia;
     private static IUIAutomationCondition? _frameCondition, _controlsCondition;
     private static IUIAutomationCacheRequest? _cache;
@@ -207,6 +209,11 @@ public static class TaskbarLayout
             Native.IsIconic(window)) return false;
         var className = Native.ClassNameOf(window);
         if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
+
+        // 点击缩略图时，Explorer 可能短暂激活一个覆盖整个屏幕的预览宿主。
+        if (className is (ModernThumbnailClass or ClassicThumbnailClass) && taskbarHwnd != IntPtr.Zero &&
+            Native.GetWindowThreadProcessId(taskbarHwnd, out var explorer) != 0 &&
+            Native.GetWindowThreadProcessId(window, out var owner) != 0 && owner == explorer) return false;
 
         // 开始菜单和搜索有时报告整个屏幕为窗口边界。仍要对普通桌面层的全屏应用生效。
         if (className is ("Windows.UI.Core.CoreWindow" or "Xaml_WindowedPopupClass" or

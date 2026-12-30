@@ -1370,6 +1370,34 @@ internal static class Program
                         signals.OnReorder(desktop,Native.OBJID_CLIENT);
                         Check(Above(a) && IsWindowVisible(hwnd) && Bounds()==testGap,
                             "adjacent overflow does not prevent restoring the overlay over the taskbar");
+
+                        // Clicking a taskbar thumbnail briefly activates Explorer's full-monitor host.
+                        const string previewClass = "XamlExplorerHostIslandWindow";
+                        WindowNative.WndProc previewProcedure = WindowNative.DefWindowProc;
+                        var previewClassInfo = new WindowNative.WNDCLASSEX
+                        {
+                            cbSize = Marshal.SizeOf<WindowNative.WNDCLASSEX>(),
+                            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(previewProcedure),
+                            hInstance = WindowNative.GetModuleHandle(null),
+                            lpszClassName = previewClass,
+                        };
+                        Check(WindowNative.RegisterClassEx(ref previewClassInfo) != 0, "register thumbnail island fixture");
+                        var thumbnail = CreateWindowEx(Native.WS_EX_TOPMOST, previewClass, "", 0x80000000,
+                            monitor.X, monitor.Y, monitor.Width, monitor.Height, 0, 0, previewClassInfo.hInstance, 0);
+                        Check(thumbnail != IntPtr.Zero, "create full-monitor thumbnail host");
+                        try
+                        {
+                            ShowWindow(thumbnail, Native.SW_SHOWNOACTIVATE);
+                            overlay.SetSuppressed(IsFull(thumbnail));
+                            Guard(thumbnail);
+                            Check(IsWindowVisible(hwnd) && Bounds() == testGap,
+                                "clicking a taskbar preview keeps the lyrics visible with fullscreen hiding enabled");
+                        }
+                        finally
+                        {
+                            DestroyWindow(thumbnail);
+                            GC.KeepAlive(previewProcedure);
+                        }
                     }
                     finally { DestroyWindow(normal); DestroyWindow(full); DestroyWindow(small); DestroyWindow(shellPopup); }
                 }
