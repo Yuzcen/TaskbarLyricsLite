@@ -402,8 +402,9 @@ internal static class Program
         AppPaths.ConfigureIsolation(Path.Combine(output, "profile"));
         // 固定两条历史记录，预览与回归测试无需访问 GitHub 或依赖实时版本数量。
         Directory.CreateDirectory(AppPaths.CacheDir);
+        var longNotes = string.Concat(Enumerable.Range(1, 35).Select(i => $"\n\n- 第 {i} 条发布说明，用于测试长内容滚动。"));
         var history = new ReleaseCache.Snapshot([
-            new(new Version(1, 0, 2), "v1.0.2", "2026-12-26", "## 本次更新\n\n- 调整任务栏歌词居中位置。\n- 改进 **设置** 预览。"),
+            new(new Version(1, 0, 2), "v1.0.2", "2026-12-26", "## 本次更新\n\n- 调整任务栏歌词居中位置。\n- 改进 **设置** 预览。" + longNotes),
             new(new Version(1, 0, 1), "v1.0.1", "2026-12-25", "## 修复\n\n- 修复歌词换行。")
         ], DateTimeOffset.UtcNow);
         File.WriteAllText(Path.Combine(AppPaths.CacheDir, "releases-v1.json"), JsonSerializer.Serialize(history));
@@ -439,9 +440,14 @@ internal static class Program
                 await view.ExecuteScriptAsync("""
                     window.el=id=>document.getElementById(id);
                     window.wheel=(dy,id='content')=>el(id).dispatchEvent(new WheelEvent('wheel',{deltaY:dy,bubbles:true,cancelable:true}));
+                    window.hoverWheel=(control,enter=true)=>control.dispatchEvent(new PointerEvent(enter?'pointerenter':'pointerleave',{pointerType:'mouse'}));
                     window.bottomGap=()=>el('content').getBoundingClientRect().bottom-el('panel-sync').getBoundingClientRect().bottom;
-                    el('tab-sync').click();
+                    for(let i=0;i<40;i++)wheel(140);
                     """);
+                await WaitFor("el('tab-sync').hasAttribute('aria-current') && el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
+                await view.ExecuteScriptAsync("el('tab-display').click()");
+                await WaitFor("el('tab-display').hasAttribute('aria-current') && el('content').scrollTop===0");
+                await view.ExecuteScriptAsync("el('tab-sync').click()");
                 await WaitFor("el('tab-sync').hasAttribute('aria-current') && Math.abs(bottomGap()-14)<2");
                 await Capture("scroll-end");
                 await view.ExecuteScriptAsync("document.getElementById('tab-display').click()");
@@ -450,6 +456,7 @@ internal static class Program
                       card:getComputedStyle(document.querySelector('.setting-card .card-motion')).transitionDuration})
                     """));
                 await view.ExecuteScriptAsync("document.getElementById('tab-settings').click()");
+                await WaitFor("el('panel-settings').hidden===false && getComputedStyle(el('panel-settings')).transform==='none'");
                 await Capture("settings-motion");
                 Check(await view.ExecuteScriptAsync("""
                     el('SettingsMotion').type==='range' && el('SettingsMotion').value==='0' &&
@@ -506,6 +513,9 @@ internal static class Program
                         await WaitFor("el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
                         if (mode == MotionMode.On)
                         {
+                            await WaitFor("el('tab-sync').hasAttribute('aria-current')");
+                            await view.ExecuteScriptAsync("el('tab-display').click()");
+                            await WaitFor("el('tab-display').hasAttribute('aria-current') && el('content').scrollTop===0 && getComputedStyle(el('lyrics-stack')).transform==='none'");
                             // Rolling trace: one realistic wheel run (25ms per notch, 100px)
                             // from the top to past the bottom. Reference A's smooth follow
                             // carries the list; reference B's rubber intake and spring turn
@@ -622,6 +632,232 @@ internal static class Program
                             // Leave the scroll resting at the bottom for the shared post-checks.
                             await view.ExecuteScriptAsync("el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));el('content').scrollTop=el('content').scrollHeight");
                             await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            // v31: 动态模糊、歌词页页签快速定位（无整页拉回/衔接带/发光）与位置记忆
+                            await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  const s=el('lyrics-stack');
+                                  window.__cardView=()=>{
+                                    const c=document.querySelector('.setting-card>.card-motion')||document.querySelector('.card-motion');
+                                    if(!c)return {lag:0,tilt:0,pop:1};
+                                    const cs=getComputedStyle(c);
+                                    const nums=v=>(v||'').match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi)||[];
+                                    const tn=nums(cs.translate),rn=nums(cs.rotate),sn=nums(cs.scale);
+                                    return {lag:cs.translate==='none'?0:Math.abs(parseFloat(tn[tn.length-1]||'0')),tilt:cs.rotate==='none'?0:Math.abs(parseFloat(rn[0]||'0')),pop:cs.scale==='none'?1:parseFloat(sn[0]||'1')};
+                                  };
+                                  window.__mkWatch=ms=>{
+                                    window.__w={filter:false,scale:false,liftMin:0,liftMax:0,scrollMin:1e9,scrollMax:-1,cardLag:0,cardTilt:0,cardPop:1,tFirst:0,tLast:0};
+                                    const t0=performance.now();
+                                    const loop=()=>{
+                                      if(s.style.filter)__w.filter=true;
+                                      if(s.style.scale)__w.scale=true;
+                                      const m=/matrix\(([^)]+)\)/.exec(getComputedStyle(s).transform);
+                                      const lift=m?-parseFloat(m[1].split(',')[5]):0;
+                                      if(lift<__w.liftMin)__w.liftMin=lift;
+                                      if(lift>__w.liftMax)__w.liftMax=lift;
+                                      const y=el('content').scrollTop;
+                                      if(y<__w.scrollMin)__w.scrollMin=y;
+                                      if(y>__w.scrollMax)__w.scrollMax=y;
+                                      const nowT=performance.now();
+                                      if(y!==__w._lastY){if(!__w.tFirst)__w.tFirst=nowT;__w.tLast=nowT;__w._lastY=y}
+                                      const cv=__cardView();
+                                      if(cv.lag>__w.cardLag)__w.cardLag=cv.lag;
+                                      if(cv.tilt>__w.cardTilt)__w.cardTilt=cv.tilt;
+                                      if(cv.pop>__w.cardPop)__w.cardPop=cv.pop;
+                                      if(performance.now()-t0<ms)requestAnimationFrame(loop);
+                                    };
+                                    requestAnimationFrame(loop);
+                                  };
+                                  el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+                                  el('content').scrollTop=0;
+                                })()
+                                """);
+                            await Task.Delay(180);
+                            var g1 = JsonSerializer.Deserialize<Dictionary<string, double>>(
+                                JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync(
+                                    "JSON.stringify((()=>{const c=el('content'),top=c.getBoundingClientRect().top;const o=i=>Math.round(el('panel-'+['display','type','sync'][i]).getBoundingClientRect().top-top-6);return {off1:o(1),off2:o(2),max:c.scrollHeight-c.clientHeight,h:c.clientHeight}})())"))!)!;
+                            Console.WriteLine("Kinetic geometry: " + string.Join(",", g1.Select(kv => kv.Key + "=" + kv.Value)));
+                            // 1) 快速滚轮：纵向动态模糊 / 卡片拖尾前倾浮起，静止后完全归零；集中的径向模糊/速度线/缩放不再出现
+                            await view.ExecuteScriptAsync("window.__mkWatch(900);for(let i=0;i<6;i++)wheel(70)");
+                            await Task.Delay(750);
+                            var kw = JsonDocument.Parse(JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("JSON.stringify(__w)"))!).RootElement;
+                            Console.WriteLine("Kinetic wheel: " + kw.GetRawText());
+                            Check(kw.GetProperty("filter").GetBoolean() && !kw.GetProperty("scale").GetBoolean(),
+                                "fast wheel scroll engages only the vertical motion blur");
+                            Check(kw.GetProperty("cardLag").GetDouble() > 1.5 && kw.GetProperty("cardTilt").GetDouble() > 0.3 && kw.GetProperty("cardPop").GetDouble() > 1.003,
+                                "wheel kinetic motion drags, tilts and lifts the cards");
+                            await WaitFor("el('lyrics-stack').style.filter==='' && !el('lyrics-stack').style.scale && getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            Check(await view.ExecuteScriptAsync("(()=>{const c=__cardView();return c.lag<0.05&&c.tilt<0.05&&Math.abs(c.pop-1)<0.001})()") == "true",
+                                "kinetic blur and card motion return to rest and stay crisp");
+                            Check(await view.ExecuteScriptAsync("!el('fx-brake') && !el('fx-seam') && !el('fx-radial') && !el('fx-speed') && !document.querySelector('.fx-brake,.fx-seam,.fx-seam-band,.fx-seam-label,.fx-radial,.fx-speed,.fx-layer')") == "true",
+                                "glow, seam and center-focus overlays are removed");
+                            // 2) 歌词页内切换页签前先在「显示」留一段位置记忆，再点「外观」：短促快速定位，不做过冲/拉回
+                            int off1 = (int)g1["off1"], maxScroll = (int)g1["max"];
+                            int dpos = Math.Max(0, Math.Min(120, off1 - 140));
+                            await view.ExecuteScriptAsync($"el('content').dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true}}));el('content').scrollTop={dpos}");
+                            await Task.Delay(200);
+                            await view.ExecuteScriptAsync("window.__mkWatch(1200);el('tab-type').click()");
+                            await Task.Delay(850);
+                            await WaitFor("el('tab-type').hasAttribute('aria-current') && el('lyrics-stack').style.filter==='' && !el('lyrics-stack').style.scale && getComputedStyle(el('lyrics-stack')).transform==='none' && el('content').scrollTop>0");
+                            var sw1 = JsonDocument.Parse(JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("JSON.stringify({w:__w,y:el('content').scrollTop})"))!).RootElement;
+                            Console.WriteLine("Tab locate -> type: " + sw1.GetRawText());
+                            int typeY = (int)sw1.GetProperty("y").GetDouble();
+                            Check(Math.Abs(typeY - Math.Min(off1, maxScroll)) <= 3,
+                                "switching to an unvisited tab lands on its section start");
+                            Check(sw1.GetProperty("w").GetProperty("filter").GetBoolean() && !sw1.GetProperty("w").GetProperty("scale").GetBoolean(),
+                                "quick locate still engages the vertical motion blur only");
+                            Check(sw1.GetProperty("w").GetProperty("scrollMax").GetDouble() <= typeY + 1.5 && Math.Abs(sw1.GetProperty("w").GetProperty("liftMax").GetDouble()) < 0.5 && Math.Abs(sw1.GetProperty("w").GetProperty("liftMin").GetDouble()) < 0.5,
+                                "quick locate lands directly without overshoot or pull-back bounce");
+                            Check(sw1.GetProperty("w").GetProperty("tLast").GetDouble() - sw1.GetProperty("w").GetProperty("tFirst").GetDouble() < 520,
+                                "quick locate settles in a short burst");
+                            Check(sw1.GetProperty("w").GetProperty("cardLag").GetDouble() > 1.5 && sw1.GetProperty("w").GetProperty("cardTilt").GetDouble() > 0.3,
+                                "quick locate drives the card drag and tilt as well");
+                            // 3) 在「外观」页滚动 100px，再切回「显示」：应回到刚才的记忆位置 dpos
+                            await view.ExecuteScriptAsync("el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));el('content').scrollTop=Math.min(el('content').scrollHeight-el('content').clientHeight,el('content').scrollTop+100)");
+                            await Task.Delay(220);
+                            await view.ExecuteScriptAsync("window.__mkWatch(1200);el('tab-display').click()");
+                            await Task.Delay(850);
+                            await WaitFor("el('tab-display').hasAttribute('aria-current') && el('lyrics-stack').style.filter==='' && !el('lyrics-stack').style.scale && getComputedStyle(el('lyrics-stack')).transform==='none'");
+                            var sw2 = JsonDocument.Parse(JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("JSON.stringify({w:__w,y:el('content').scrollTop})"))!).RootElement;
+                            Console.WriteLine("Tab locate -> display memory: " + sw2.GetRawText());
+                            int backY = (int)sw2.GetProperty("y").GetDouble();
+                            Check(Math.Abs(backY - dpos) <= 3,
+                                "returning to a tab restores its remembered scroll position");
+                            Check(sw2.GetProperty("w").GetProperty("filter").GetBoolean(),
+                                "locating back keeps the speed blur");
+                            Check(sw2.GetProperty("w").GetProperty("scrollMin").GetDouble() >= dpos - 1 && Math.Abs(sw2.GetProperty("w").GetProperty("liftMin").GetDouble()) < 0.5 && Math.Abs(sw2.GetProperty("w").GetProperty("liftMax").GetDouble()) < 0.5,
+                                "locating upward does not overshoot or bounce past the remembered spot");
+                            Check(sw2.GetProperty("w").GetProperty("tLast").GetDouble() - sw2.GetProperty("w").GetProperty("tFirst").GetDouble() < 520,
+                                "locating back settles in a short burst");
+                            // 4) 歌词设置 ↔ 程序设置甩镜切换：进入时往下拉入并过冲回弹，返回时向上甩回记忆位置并过冲回弹
+                            await view.ExecuteScriptAsync($"el('content').dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true}}));el('content').scrollTop={dpos}");
+                            await Task.Delay(180);
+                            await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  window.__whip={min:0,max:0,filter:false,scale:false,cardLag:0};
+                                  const s=el('panel-settings');
+                                  const t0=performance.now();
+                                  const loop=()=>{
+                                    const m=/matrix\(([^)]+)\)/.exec(getComputedStyle(s).transform);
+                                    const ty=m?parseFloat(m[1].split(',')[5]):0;
+                                    if(ty<__whip.min)__whip.min=ty;
+                                    if(ty>__whip.max)__whip.max=ty;
+                                    if(s.style.filter)__whip.filter=true;
+                                    if(s.style.scale)__whip.scale=true;
+                                    const cv=__cardView();if(cv.lag>__whip.cardLag)__whip.cardLag=cv.lag;
+                                    if(performance.now()-t0<1600)requestAnimationFrame(loop);
+                                  };
+                                  requestAnimationFrame(loop);
+                                  el('tab-settings').click();
+                                  const port=el('content');
+                                  __whip.scrollbarAtStart={hidden:el('scroll-track').hidden,max:Number(el('scroll-thumb').getAttribute('aria-valuemax'))};
+                                  __whip.destinationMax=Math.max(0,s.offsetTop+s.offsetHeight+parseFloat(getComputedStyle(port).paddingBottom)-port.clientHeight);
+                                })()
+                                """);
+                            await WaitFor("el('panel-settings').hidden===false && el('lyrics-stack').hidden===true && el('content').scrollTop===0 && getComputedStyle(el('panel-settings')).transform==='none' && el('panel-settings').style.filter==='' && !el('panel-settings').style.scale");
+                            var wp1 = JsonDocument.Parse(JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("JSON.stringify({w:__whip,y:el('content').scrollTop})"))!).RootElement;
+                            Console.WriteLine("Whip -> settings: " + wp1.GetRawText());
+                            var settingsWhip = wp1.GetProperty("w");
+                            var initialScrollbar = settingsWhip.GetProperty("scrollbarAtStart");
+                            var destinationMax = settingsWhip.GetProperty("destinationMax").GetDouble();
+                            Check(destinationMax <= 1
+                                ? initialScrollbar.GetProperty("hidden").GetBoolean()
+                                : !initialScrollbar.GetProperty("hidden").GetBoolean() && Math.Abs(initialScrollbar.GetProperty("max").GetDouble() - destinationMax) <= 2,
+                                "first frame of page switch uses the destination scrollbar geometry");
+                            Check(wp1.GetProperty("w").GetProperty("min").GetDouble() < -100,
+                                "whip to program settings pulls the page down from above");
+                            Check(wp1.GetProperty("w").GetProperty("max").GetDouble() > 10,
+                                "whip to program settings overshoots past the target before springing back");
+                            Check(wp1.GetProperty("w").GetProperty("filter").GetBoolean() && wp1.GetProperty("w").GetProperty("cardLag").GetDouble() > 1.5 && !wp1.GetProperty("w").GetProperty("scale").GetBoolean(),
+                                "whip to program settings keeps the vertical blur and card drag only");
+                            await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  window.__whip2={min:0,max:0,filter:false,scale:false,cardLag:0};
+                                  const s=el('lyrics-stack');
+                                  const t0=performance.now();
+                                  const loop=()=>{
+                                    const m=/matrix\(([^)]+)\)/.exec(getComputedStyle(s).transform);
+                                    const ty=m?parseFloat(m[1].split(',')[5]):0;
+                                    if(ty<__whip2.min)__whip2.min=ty;
+                                    if(ty>__whip2.max)__whip2.max=ty;
+                                    if(s.style.filter)__whip2.filter=true;
+                                    if(s.style.scale)__whip2.scale=true;
+                                    const cv=__cardView();if(cv.lag>__whip2.cardLag)__whip2.cardLag=cv.lag;
+                                    if(performance.now()-t0<1600)requestAnimationFrame(loop);
+                                  };
+                                  requestAnimationFrame(loop);
+                                  el('tab-settings').click();
+                                })()
+                                """);
+                            await WaitFor("el('panel-settings').hidden===true && el('lyrics-stack').hidden===false && getComputedStyle(el('lyrics-stack')).transform==='none' && el('lyrics-stack').style.filter==='' && !el('lyrics-stack').style.scale");
+                            var wp2 = JsonDocument.Parse(JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("JSON.stringify({w:__whip2,y:el('content').scrollTop})"))!).RootElement;
+                            Console.WriteLine("Whip -> lyrics memory: " + wp2.GetRawText());
+                            Check(Math.Abs(wp2.GetProperty("y").GetDouble() - dpos) <= 3,
+                                "whip back to lyric settings restores its remembered scroll position");
+                            Check(wp2.GetProperty("w").GetProperty("max").GetDouble() > 100,
+                                "whip back flings the lyric page upward from below");
+                            Check(wp2.GetProperty("w").GetProperty("min").GetDouble() < -10,
+                                "whip back overshoots above the remembered spot and springs back");
+                            Check(wp2.GetProperty("w").GetProperty("filter").GetBoolean() && wp2.GetProperty("w").GetProperty("cardLag").GetDouble() > 1.5 && !wp2.GetProperty("w").GetProperty("scale").GetBoolean(),
+                                "whip back keeps the vertical blur and card drag only");
+                            Check(await view.ExecuteScriptAsync("!el('fx-brake') && !el('fx-seam') && !el('fx-radial') && !el('fx-speed')") == "true",
+                                "whip keeps the glow and seam overlays removed");
+                            await view.ExecuteScriptAsync("""
+                                window.stageY=stage=>{
+                                  const transform=getComputedStyle(stage).transform;
+                                  return transform==='none'?0:new DOMMatrix(transform).f;
+                                };
+                                window.rapidLocate=null;
+                                el('tab-type').click();
+                                requestAnimationFrame(()=>requestAnimationFrame(()=>{
+                                  const port=el('content'),y=port.scrollTop,blur=el('lyrics-stack').style.filter;
+                                  el('tab-sync').click();
+                                  el('tab-sync').click();
+                                  rapidLocate=Math.abs(port.scrollTop-y)<1 && el('lyrics-stack').style.filter===blur;
+                                }));
+                                """);
+                            await WaitFor("window.rapidLocate!==null");
+                            Check(await view.ExecuteScriptAsync("window.rapidLocate") == "true",
+                                "quick successive tabs retarget from the rendered scroll position without snapping or clearing blur");
+                            await WaitFor("el('tab-sync').hasAttribute('aria-current') && el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
+                            await view.ExecuteScriptAsync("el('tab-display').click()");
+                            await WaitFor($"Math.abs(el('content').scrollTop-{dpos})<2 && !el('lyrics-stack').style.filter");
+                            await view.ExecuteScriptAsync("""
+                                window.rapidPage=null;
+                                el('tab-settings').click();
+                                requestAnimationFrame(()=>requestAnimationFrame(()=>{
+                                  const y=stageY(el('panel-settings')),opacity=Number(getComputedStyle(el('panel-settings')).opacity);
+                                  el('tab-sync').click();
+                                  const destinationY=el('content').scrollTop;
+                                  el('tab-type').click();
+                                  el('tab-sync').click();
+                                  rapidPage=Math.abs(stageY(el('lyrics-stack'))-y)<1 && Math.abs(Number(getComputedStyle(el('lyrics-stack')).opacity)-opacity)<.03 && Math.abs(el('content').scrollTop-destinationY)<1;
+                                }));
+                                """);
+                            await WaitFor("window.rapidPage!==null");
+                            Check(await view.ExecuteScriptAsync("window.rapidPage") == "true",
+                                "a lyric tab chosen during the settings page entrance continues position and opacity");
+                            await WaitFor("el('tab-sync').hasAttribute('aria-current') && !el('lyrics-stack').style.transform && el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
+                            await view.ExecuteScriptAsync("el('tab-display').click()");
+                            await WaitFor($"Math.abs(el('content').scrollTop-{dpos})<2 && !el('lyrics-stack').style.filter");
+                            Check(await view.ExecuteScriptAsync("""
+                                (()=>{
+                                  const port=el('content'),panel=el('panel-settings');
+                                  port.style.paddingBottom='0px';
+                                  el('tab-settings').click();
+                                  const transform=panel.style.transform;
+                                  const valid=el('scroll-track').hidden && !!transform && wheel(140) && panel.style.transform===transform;
+                                  port.style.removeProperty('padding-bottom');
+                                  return valid;
+                                })()
+                                """) == "true", "a page that fits ignores wheel input without interrupting its entrance");
+                            Check(await view.ExecuteScriptAsync("""
+                                el('tab-settings').click();
+                                !el('scroll-track').hidden && !wheel(160,'scroll-thumb');
+                                """) == "true", "the first wheel event over the destination thumb is handled during the return transition");
+                            await WaitFor($"Math.abs(el('content').scrollTop-{dpos + 160})<2");
+                            // 恢复到底部静止状态，供后续共享断言使用
+                            await view.ExecuteScriptAsync("el('content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));el('content').scrollTop=el('content').scrollHeight");
+                            await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none' && el('lyrics-stack').style.filter==='' && !el('lyrics-stack').style.scale && el('tab-sync').hasAttribute('aria-current')");
                         }
                         else
                         {
@@ -629,29 +865,99 @@ internal static class Program
                             Check(await view.ExecuteScriptAsync("getComputedStyle(el('lyrics-stack')).transform==='none'&&el('lyrics-stack').getAnimations().length===0&&!el('end-hint')")=="true","reduced motion stays still");
                         }
                         await WaitFor("getComputedStyle(el('lyrics-stack')).transform==='none' && bottomGap()<100 && bottomGap()>40 && el('tab-sync').hasAttribute('aria-current')");
-                        Check(await view.ExecuteScriptAsync("wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='50'")=="true","slider retains wheel");
-                        await view.ExecuteScriptAsync("wheel(120,'LyricOffsetMs');el('tab-display').click();el('tab-settings').click()");
+                        Check(await view.ExecuteScriptAsync("window.__beforeWheel=el('content').scrollTop;hoverWheel(el('LyricOffsetMs'));wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='0'") == "true",
+                            "passing over a slider leaves the value alone");
+                        await WaitFor("el('content').scrollTop<window.__beforeWheel-40");
+                        Check(await view.ExecuteScriptAsync("wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='0'") == "true",
+                            "continuous wheel scrolling does not arm the slider");
+                        await Task.Delay(550);
+                        Check(await view.ExecuteScriptAsync("wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='50'") == "true",
+                            "dwelling arms the lyric offset slider for one step per wheel event");
+                        Check(await view.ExecuteScriptAsync("wheel(120,'LyricOffsetMs');hoverWheel(el('LyricOffsetMs'),false);hoverWheel(el('LyricOffsetMs'));wheel(-120,'LyricOffsetMs');el('LyricOffsetMs').value==='0'") == "true",
+                            "leaving and re-entering disarms wheel adjustment");
+                        if (mode == MotionMode.On)
+                        {
+                            Check(await view.ExecuteScriptAsync("window.__sizeBefore=Number(el('PrimarySize').value);hoverWheel(el('PrimarySize').closest('.number-entry'));wheel(-120,'PrimarySize');Number(el('PrimarySize').value)===window.__sizeBefore") == "true",
+                                "numeric fine tuning also waits for hover");
+                            await Task.Delay(550);
+                            Check(await view.ExecuteScriptAsync("wheel(-120,'PrimarySize');Number(el('PrimarySize').value)===window.__sizeBefore+0.5") == "true",
+                                "hovered numeric input keeps its original fine-tuning step");
+                            await view.ExecuteScriptAsync("wheel(120,'PrimarySize');hoverWheel(el('PrimarySize').closest('.number-entry'),false)");
+                        }
+                        await view.ExecuteScriptAsync("el('tab-display').click();el('tab-settings').click()");
+                        await WaitFor("getComputedStyle(el('panel-settings')).transform==='none'");
                     }
                 }
-                var reducedBeforeReleases = await view.ExecuteScriptAsync("document.documentElement.classList.contains('reduce-motion')") == "true";
-                if (reducedBeforeReleases) await view.ExecuteScriptAsync("document.documentElement.classList.remove('reduce-motion')");
+                await view.ExecuteScriptAsync("""
+                    window.setMotion=mode=>{const slider=el('SettingsMotion');slider.valueAsNumber=mode;slider.dispatchEvent(new Event('input',{bubbles:true}))};
+                    window.readerStage=id=>el(id).firstElementChild;
+                    window.readerThumb=id=>el(id).parentElement.querySelector('.scroll-thumb');
+                    window.releaseHighlight=()=>getComputedStyle(el('releaseVersionList'),'::before');
+                    window.highlightAt=index=>{
+                      const button=el('releaseVersionList').children[index],highlight=releaseHighlight();
+                      const point=new DOMMatrix(highlight.transform);
+                      return highlight.visibility==='visible' && Math.abs(point.e-button.offsetLeft)<1 && Math.abs(point.f-button.offsetTop)<1;
+                    };
+                    setMotion(1);
+                    """);
                 Check(await view.ExecuteScriptAsync("(()=>{el('changelog').click();return getComputedStyle(el('releases'),'::backdrop').backdropFilter==='blur(0px)'})()")=="true",
                     "blur backdrop starts clear before transitioning");
                 await WaitFor("document.querySelectorAll('#releaseVersions button').length > 1");
+                await WaitFor("highlightAt(0)");
                 await WaitFor("getComputedStyle(el('releases'),'::backdrop').backdropFilter==='blur(7px)'");
                 await Capture("releases");
                 Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases'),'::backdrop').backdropFilter.includes('blur')")=="true","blur behind modal");
                 Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases'),'::backdrop').transitionProperty.includes('backdrop-filter')")=="true","animated blur backdrop");
                 Check(await view.ExecuteScriptAsync("getComputedStyle(el('releases')).animationName==='dialog-pop'")=="true","dialog entrance animation");
                 Check(await view.ExecuteScriptAsync("!!document.querySelector('#releaseNotes li')") == "true", "web release list markup");
-                await view.ExecuteScriptAsync("document.querySelector('#releaseVersions button:nth-child(2)').click()");
+                await WaitFor("!readerStage('releaseReader').style.transform && !readerThumb('releaseReader').parentElement.hidden");
+                Check(await view.ExecuteScriptAsync("window.__settingsY=el('content').scrollTop;wheel(180,'releaseReader');el('releaseReader').scrollTop===0") == "true",
+                    "release notes follow the animated wheel target");
+                await WaitFor("Math.abs(el('releaseReader').scrollTop-180)<2");
+                await view.ExecuteScriptAsync("""
+                    window.__releaseSquashed=false;
+                    const thumb=readerThumb('releaseReader');
+                    const watch=new MutationObserver(()=>{
+                      if(thumb.classList.contains('squished')){window.__releaseSquashed=true;watch.disconnect()}
+                    });
+                    watch.observe(thumb,{attributes:true,attributeFilter:['class']});
+                    for(let i=0;i<40;i++)wheel(140,'releaseReader');
+                    """);
+                await WaitFor("window.__releaseSquashed && !readerStage('releaseReader').style.transform && !readerThumb('releaseReader').classList.contains('squished') && el('releaseReader').scrollTop>=el('releaseReader').scrollHeight-el('releaseReader').clientHeight-2");
+                Check(await view.ExecuteScriptAsync("el('content').scrollTop===window.__settingsY") == "true", "modal wheel leaves the settings page in place");
+                Check(await view.ExecuteScriptAsync("el('releaseVersionList').children[1].click();el('releaseReader').scrollTop===0 && !!readerStage('releaseReader').style.filter && !!readerStage('releaseReader').style.transform && !highlightAt(1)") == "true",
+                    "switching release versions resets the reader and uses the page transition");
+                await WaitFor("highlightAt(1)");
                 Check(await view.ExecuteScriptAsync("document.querySelector('#releaseHeading strong').textContent === document.querySelector('#releaseVersions button:nth-child(2)').firstChild.textContent") == "true", "web historical release");
+                await WaitFor("!readerStage('releaseReader').style.transform && readerThumb('releaseReader').parentElement.hidden");
+                await view.ExecuteScriptAsync("""
+                    window.rapidRelease=null;
+                    const buttons=el('releaseVersionList').children,stage=readerStage('releaseReader');
+                    buttons[0].click();
+                    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+                      const y=stageY(stage),highlight=new DOMMatrix(releaseHighlight().transform).f,blur=stage.style.filter;
+                      buttons[1].click();
+                      buttons[1].click();
+                      rapidRelease=Math.abs(stageY(stage)-y)<1 && Math.abs(new DOMMatrix(releaseHighlight().transform).f-highlight)<1 && stage.style.filter===blur;
+                    }));
+                    """);
+                await WaitFor("window.rapidRelease!==null");
+                Check(await view.ExecuteScriptAsync("window.rapidRelease") == "true",
+                    "rapid release version changes continue the current page and selection motion");
+                await WaitFor("highlightAt(1) && !readerStage('releaseReader').style.transform");
                 form.ClientSize = new Size(495, 560);
+                await WaitFor("highlightAt(1) && el('releaseVersionList').children[1].offsetLeft>0");
+                Check(await view.ExecuteScriptAsync("el('releaseVersionList').children[0].click();!highlightAt(0)") == "true",
+                    "the version indicator slides horizontally in a narrow window");
+                await WaitFor("highlightAt(0)");
+                Check(await view.ExecuteScriptAsync("setMotion(2);el('releaseVersionList').children[1].click();highlightAt(1)") == "true",
+                    "the version indicator lands immediately in reduced motion mode");
+                await view.ExecuteScriptAsync("setMotion(1)");
                 await Capture("narrow");
                 Check(await view.ExecuteScriptAsync("(()=>{document.getElementById('releaseClose').click();const d=el('releases'),b=getComputedStyle(d,'::backdrop');return d.open&&d.classList.contains('dialog-closing')&&getComputedStyle(d).animationName==='dialog-out'&&b.transitionDuration.includes('0.19s')})()")=="true",
                     "closing dialog animates out with fading blur");
                 await WaitFor("!document.getElementById('releases').open");
-                if (reducedBeforeReleases) await view.ExecuteScriptAsync("document.documentElement.classList.add('reduce-motion')");
+                await view.ExecuteScriptAsync("setMotion(0)");
                 await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
                 await WaitFor("document.getElementById('toast').textContent === '当前已是最新版本' && !document.querySelector('dialog[open]')");
                 await Capture("up-to-date");
@@ -662,12 +968,19 @@ internal static class Program
                 await view.ExecuteScriptAsync("document.getElementById('revert').click()");
                 await WaitFor("document.getElementById('AutoCheckUpdates').getAttribute('aria-checked') === 'true'");
                 simulated = new PublishedRelease(new Version(1,0,3), "v1.0.3", "2026-12-29",
-                    "## 更新示例\n\n- 自动检查版本更新。\n- 优化本地更新日志缓存。");
-                await view.ExecuteScriptAsync("document.getElementById('checkUpdates').click()");
+                    "## 更新示例\n\n- 自动检查版本更新。\n- 优化本地更新日志缓存。" + longNotes);
+                await view.ExecuteScriptAsync("setMotion(1);el('checkUpdates').click()");
                 await WaitFor("document.querySelector('#updateOffer[open] #updateTitle')?.textContent === '发现新版本 v1.0.3' && !document.getElementById('releases').open && !!document.querySelector('#updateNotes li')");
+                await WaitFor("!readerStage('updateReader').style.transform && !readerThumb('updateReader').parentElement.hidden");
+                Check(await view.ExecuteScriptAsync("wheel(140,'updateReader');el('updateReader').scrollTop===0") == "true", "update offer shares animated wheel scrolling");
+                await WaitFor("Math.abs(el('updateReader').scrollTop-140)<2");
                 await Capture("new-version");
+                Check(await view.ExecuteScriptAsync("setMotion(2);el('updateReader').scrollTop=0;wheel(120,'updateReader');Math.abs(el('updateReader').scrollTop-120)<2 && !readerStage('updateReader').style.transform && !readerStage('updateReader').style.filter") == "true",
+                    "motion off scrolls release notes immediately");
                 await view.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))");
                 await WaitFor("!document.querySelector('dialog[open]') && !document.getElementById('app').inert");
+                await view.ExecuteScriptAsync("setMotion(0)");
+                await WaitFor("!el('app').classList.contains('dirty')");
                 Check(form.Visible && !session.Dirty, "Escape leaves settings open and unmodified");
                 await view.ExecuteScriptAsync("el('tab-settings').click();el('ShowLyrics').click();el('close').click()");
                 await WaitFor("el('unsaved').open && document.activeElement===el('cancelClose')");
