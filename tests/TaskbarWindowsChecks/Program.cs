@@ -411,14 +411,21 @@ internal static class Program
         var failSave = true;
         var session = new SettingsEditSession(new AppSettings(), _ => { }, _ => failSave ? "模拟保存失败" : null);
         PublishedRelease? simulated = null;
-        using var form = new WebSettingsForm(session, () => null, _ => Task.FromResult(simulated))
-            { Opacity = 0, ShowInTaskbar = false };
+        using var form = new WebSettingsForm(session, () => null, _ => Task.FromResult(simulated));
+        using var context = new ApplicationContext();
         Exception? error = null;
         var retryStarted = false;
+        form.FormClosed += (_, _) => context.ExitThread();
+        form.RuntimeFailed += () =>
+        {
+            error = new InvalidOperationException("WebView2 settings did not reach the first frame");
+            context.ExitThread();
+        };
         form.Shown += async (_, _) =>
         {
             try
             {
+                form.Opacity = 0;
                 await Task.Yield();
                 var view = form.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().Single();
                 async Task WaitFor(string js)
@@ -999,14 +1006,17 @@ internal static class Program
                 await WaitFor("el('closeProblem').textContent==='模拟保存失败' && el('unsaved').open");
                 Check(session.Dirty && session.Baseline.ShowLyrics, "failed close keeps draft");
                 failSave = false;
-                // Closing the modal can end ShowDialog before the script completion callback.
+                // The window can close and end the message loop before the script callback.
                 retryStarted = true;
                 await view.ExecuteScriptAsync("el('saveClose').click()");
             }
             catch (Exception ex) { error = ex; }
             finally { if (error != null) { session.Revert(); form.Close(); } }
         };
-        form.ShowDialog();
+        using var open = new System.Windows.Forms.Timer { Interval = 1 };
+        open.Tick += (_, _) => { open.Stop(); form.Present(); };
+        open.Start();
+        Application.Run(context);
         if (error != null) throw error;
         Check(retryStarted && !session.Dirty && !session.Baseline.ShowLyrics, "retry saves draft and closes");
     }
@@ -1018,7 +1028,7 @@ internal static class Program
         var exit = typeof(TrayApp).GetMethod("ExitApplication", Hidden)!;
         typeof(TrayApp).GetMethod("ShowSettings", Hidden)!.Invoke(app, null);
         var form = (WebSettingsForm)typeof(TrayApp).GetField("_webSettingsForm", Hidden)!.GetValue(app)!;
-        form.Opacity = 0;
+        form.Shown += (_, _) => form.Opacity = 0;
         var session = (SettingsEditSession)typeof(TrayApp).GetField("_editSession", Hidden)!.GetValue(app)!;
         using var timer = new System.Windows.Forms.Timer { Interval = 100 };
         var deadline = Environment.TickCount64 + 15000;

@@ -19,7 +19,7 @@ internal sealed class WebSettingsForm : Form
     private CancellationTokenSource? _manualCheck;
     private readonly Func<CancellationToken, Task<PublishedRelease?>> _checkLatest;
     internal event Action? ManualCheckStarted;
-    private bool _ready, _initializing, _failed;
+    private bool _ready, _initializing, _presented, _failed;
     private bool _confirmingClose;
     internal bool ExitRequested { get; private set; }
     private bool? _lastMaximizedChrome;
@@ -40,7 +40,7 @@ internal sealed class WebSettingsForm : Form
         ShowInTaskbar = true;
         BackColor = Color.FromArgb(17, 21, 27);
         Padding = Padding.Empty;
-        _startupTimeout.Tick += (_, _) => { _startupTimeout.Stop(); if (!_ready) Fail(new TimeoutException("设置界面未能加载")); };
+        _startupTimeout.Tick += (_, _) => { _startupTimeout.Stop(); if (!_presented) Fail(new TimeoutException("设置界面未能完成首帧绘制")); };
         ClientSize = new Size(936, 790);
         MinimumSize = new Size(365, 330);
         try
@@ -55,6 +55,35 @@ internal sealed class WebSettingsForm : Form
     {
         try { return !string.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
         catch (Exception ex) { Log.Warn("WebView2 不可用: " + ex.Message); return false; }
+    }
+
+    internal void Present()
+    {
+        if (_presented)
+        {
+            TrayApp.PresentSettings(this);
+            return;
+        }
+        if (_initializing || IsDisposed || _failed) return;
+        _initializing = true;
+        _ = InitializePageAsync();
+    }
+
+    private async Task PresentFirstFrameAsync()
+    {
+        if (IsDisposed || _failed || _presented || _web?.CoreWebView2 is not { } core) return;
+        try
+        {
+            // The page has applied its settings. Capture its rendered surface
+            // while the HWND is still hidden so Windows can animate the first show.
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, Stream.Null);
+            if (IsDisposed || _failed) return;
+            _presented = true;
+            _startupTimeout.Stop();
+            TrayApp.PresentSettings(this);
+            Log.Info("[界面] 设置首帧已就绪，显示窗口");
+        }
+        catch (Exception ex) { if (!IsDisposed) Fail(ex); }
     }
 
     protected override CreateParams CreateParams
@@ -122,15 +151,14 @@ internal sealed class WebSettingsForm : Form
         ApplyNativeChrome(force: true);
     }
 
-    protected override async void OnShown(EventArgs e)
+    private async Task InitializePageAsync()
     {
-        base.OnShown(e);
-        FitToWorkingArea(initial: true);
-        if (_initializing || _web != null) return;
-        _initializing = true;
         _startupTimeout.Start();
         try
         {
+            // Create and size the HWND for WebView2 without making it visible.
+            _ = Handle;
+            FitToWorkingArea(initial: true);
             _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
             Controls.Add(_web);
             var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(AppPaths.DataDir, "settings-webview"));
@@ -211,8 +239,8 @@ internal sealed class WebSettingsForm : Form
             var type = root.GetProperty("type").GetString();
             if (type == "ready")
             {
+                if (_ready) return;
                 _ready = true;
-                _startupTimeout.Stop();
                 SendState("init", fonts: FontChoices());
                 if (_offer != null) ShowUpdate(_offer);
                 return;
@@ -221,6 +249,9 @@ internal sealed class WebSettingsForm : Form
 
             switch (type)
             {
+                case "settingsApplied":
+                    _ = PresentFirstFrameAsync();
+                    break;
                 case "preview":
                     var next = ReadSettings(root);
                     _session.Preview(next);
@@ -325,7 +356,7 @@ internal sealed class WebSettingsForm : Form
         SendMessage(Handle, 0x00A1, (IntPtr)hit, screenPoint);
     }
 
-    internal PublishedRelease? PendingUpdate => _ready ? null : _offer;
+    internal PublishedRelease? PendingUpdate => _presented ? null : _offer;
 
     internal void ShowUpdate(PublishedRelease release)
     {

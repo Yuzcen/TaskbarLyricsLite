@@ -127,17 +127,7 @@ public sealed class TrayApp : ApplicationContext
 
     private void BuildTray()
     {
-        _menu = new ContextMenuStrip
-        {
-            ShowImageMargin = true,
-            Font = new Font("Microsoft YaHei UI", 9.5f),
-            Renderer = new DarkMenuRenderer(),
-            ForeColor = Color.FromArgb(240, 240, 245),
-            BackColor = Color.FromArgb(35, 35, 42),
-        };
-
-        _miNowPlaying.ForeColor = Color.FromArgb(150, 150, 168);
-        _miNowPlaying.Font = new Font(_menu.Font, FontStyle.Regular);
+        _menu = new TrayMenu();
 
         var miSettings = new ToolStripMenuItem("设置...") { Font = new Font(_menu.Font, FontStyle.Bold) };
         miSettings.Click += (_, _) => ShowSettings();
@@ -252,7 +242,7 @@ public sealed class TrayApp : ApplicationContext
         Log.Info("[界面] 打开设置窗口");
         if (_webSettingsForm is { IsDisposed: false })
         {
-            PresentSettings(_webSettingsForm);
+            _webSettingsForm.Present();
             return;
         }
 
@@ -278,7 +268,7 @@ public sealed class TrayApp : ApplicationContext
                 if (pending != null && _settingsForm is { } native)
                     native.BeginInvoke(() => ReleaseDialog.Open(native, pending));
             };
-            PresentSettings(form);
+            form.Present();
             return;
         }
 
@@ -872,56 +862,5 @@ public sealed class TrayApp : ApplicationContext
         var content = ResolveLine(_demoIndex);
         SetShown(content.Primary, content.Secondary, animate: true);
         _demoNextTick = now + (content.Primary.Length > 30 ? 9000 : 3000);
-    }
-
-    // ---------------------------------------------------------------- 菜单样式
-
-    private sealed class DarkColorTable : ProfessionalColorTable
-    {
-        private static readonly Color Bg = Color.FromArgb(35, 35, 42);
-        private static readonly Color Hover = Color.FromArgb(56, 66, 96);
-
-        public override Color ToolStripDropDownBackground => Bg;
-        public override Color MenuBorder => Color.FromArgb(72, 72, 88);
-        public override Color MenuItemBorder => Color.FromArgb(90, 120, 190);
-        public override Color MenuItemSelected => Hover;
-        public override Color MenuItemSelectedGradientBegin => Hover;
-        public override Color MenuItemSelectedGradientEnd => Hover;
-        public override Color MenuItemPressedGradientBegin => Bg;
-        public override Color MenuItemPressedGradientEnd => Bg;
-        public override Color ImageMarginGradientBegin => Bg;
-        public override Color ImageMarginGradientMiddle => Bg;
-        public override Color ImageMarginGradientEnd => Bg;
-        public override Color SeparatorDark => Color.FromArgb(64, 64, 78);
-        public override Color SeparatorLight => Color.FromArgb(64, 64, 78);
-    }
-
-    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public DarkMenuRenderer() : base(new DarkColorTable())
-        {
-            RoundedEdges = false;
-        }
-
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
-        {
-            using var font = new Font("Segoe UI Symbol", 9.5f, FontStyle.Bold);
-            TextRenderer.DrawText(
-                e.Graphics, "✓", font, e.ImageRectangle, Color.FromArgb(122, 167, 255),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        }
-
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-        {
-            if (!e.Item.Selected || !e.Item.Enabled)
-            {
-                base.OnRenderMenuItemBackground(e);
-                return;
-            }
-
-            var rect = new Rectangle(2, 0, e.Item.Width - 4, e.Item.Height);
-            using var brush = new SolidBrush(Color.FromArgb(56, 66, 96));
-            e.Graphics.FillRectangle(brush, rect);
-        }
     }
 }

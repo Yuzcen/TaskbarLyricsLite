@@ -1612,9 +1612,13 @@ function syncDirty(){
   });
  }
 }
-function sync(){
+function sync(animateSwitches=true){
  syncMotion();
- q("[data-key]").forEach(el=>{const k=el.dataset.key,v=state[k];if(el.classList.contains("switch")){if(el.getAttribute("aria-checked")!==String(v)&&activeSwitchButton!==el)stopSwitch(el);el.setAttribute("aria-checked",String(v))}else if(document.activeElement!==el||el.type!=="number"){el.value=v}});
+ q("[data-key]").forEach(el=>{
+  const v=state[el.dataset.key];
+  if(el.classList.contains("switch"))syncSwitch(el,v,animateSwitches);
+  else if(document.activeElement!==el||el.type!=="number")el.value=v;
+ });
  q("[data-style-key]").forEach(el=>el.setAttribute("aria-pressed",String(!!state[el.dataset.styleKey])));
   q("[data-number-step]").forEach(b=>{const el=$(b.dataset.numberStep),v=Number(state[el.dataset.key]);b.disabled=Number(b.dataset.direction)>0?v>=Number(el.max):v<=Number(el.min)});
   q("[data-align]").forEach(el=>{const selected=el.dataset.align===effective();el.disabled=!state.AutoAvoid;el.setAttribute("aria-pressed",String(selected));el.tabIndex=state.AutoAvoid&&selected?0:-1});placeAlignmentPill();
@@ -1652,7 +1656,14 @@ function sync(){
 
 
 const switchMotion=new WeakMap();
-let activeSwitchButton=null;
+function syncSwitch(button,on,animate){
+ const previous=button.getAttribute("aria-checked"),next=String(on);
+ if(previous===next)return;
+ const start=animate&&!reducedMotion&&previous!==null&&button.getClientRects().length?captureSwitch(button):null;
+ button.setAttribute("aria-checked",next);
+ if(start)animateSwitch(button,start);
+ else stopSwitch(button);
+}
 function readMatrix(node){const t=getComputedStyle(node).transform;return t==="none"?new DOMMatrix():new DOMMatrix(t)}
 function captureSwitch(button){
  const skin=button.querySelector(".switch-visual"),knob=button.querySelector(".switch-knob"),fill=button.querySelector(".switch-fill");
@@ -1667,7 +1678,7 @@ function switchTransform(x,sx=1,sy=1){return "translateX("+x+"px) scale("+sx+","
 function animateSwitch(button,start){
  const skin=button.querySelector(".switch-visual"),knob=button.querySelector(".switch-knob"),fill=button.querySelector(".switch-fill");
  stopSwitch(button);
- if(reducedMotion||!knob.animate)return;
+ if(!knob.animate)return;
  const on=button.getAttribute("aria-checked")==="true",targetColor=on?"#182238":"#b3bdcc";
  let moves;
  if(on){
@@ -1703,9 +1714,7 @@ q(".switch").forEach(el=>{
  const fill=document.createElement("span");fill.className="switch-fill";
  const knob=document.createElement("span");knob.className="switch-knob";skin.append(fill,knob);el.append(skin);
  el.addEventListener("click",()=>{
-  const start=captureSwitch(el);activeSwitchButton=el;
   state[el.dataset.key]=!state[el.dataset.key];sync();
-  activeSwitchButton=null;animateSwitch(el,start)
  })
 });
 
@@ -2611,7 +2620,8 @@ scrollContent.addEventListener("scroll",()=>queueSectionSpy(),{passive:true});
    lastSent=JSON.stringify(state);
    bridgeReady=true;if(pendingAction)releaseAction();
    $("app").inert=false;$("app").setAttribute("aria-busy","false");$("host-loading").hidden=true;
-   sync();
+   sync(m.type!=="init");
+   if(m.type==="init")post("settingsApplied");
   }
   if(typeof m.error==="string"&&m.error.trim()){
    if(pendingAction)releaseAction();
