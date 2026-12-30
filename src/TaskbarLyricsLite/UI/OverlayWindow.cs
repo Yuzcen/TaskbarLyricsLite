@@ -43,6 +43,7 @@ public sealed class OverlayWindow : IDisposable
     private bool _updateErrorLogged;
     private TaskbarLayoutInfo _layout = new();
     private bool _mirroring;
+    private bool _trayDragging;
 
     public OverlayWindow(AppSettings settings)
     {
@@ -157,20 +158,33 @@ public sealed class OverlayWindow : IDisposable
         if (_disposed) return;
         var changed = _layout.TaskbarHwnd != layout.TaskbarHwnd;
         _layout = layout;
+        if (changed) _trayDragging = false;
         SetBounds(layout.GapRect ?? Rectangle.Empty, (float)layout.Scale);
-        UpdateSurface(changed);
+        UpdateSurface(Native.GetForegroundWindow(), ReadTrayDragState(), changed);
     }
 
-    // 主窗口始终留在任务栏空档内。任务栏被系统提升时，只切换同一位置的像素副本。
-    private void UpdateSurface(bool changed = false)
+    private bool ReadTrayDragState() => _trayDragging = TaskbarLayout.IsTrayDragActive(_layout.TaskbarHwnd, _trayDragging);
+
+    // 托盘拖动或缩略图显示时，如果任务栏盖住独立歌词层，由栏内副本接手。
+    internal void UpdateSurface(IntPtr foreground, bool trayDragging, bool changed = false)
     {
         if (!_visible || !ShouldShow) return;
-        var raised = TaskbarLayout.IsInSystemBand(_layout.TaskbarHwnd);
-        if (changed || raised != _mirroring)
+        var taskbar = _layout.TaskbarHwnd;
+        var raised = TaskbarLayout.IsInSystemBand(taskbar);
+        var shellInteraction = trayDragging || TaskbarLayout.IsPreviewVisible(taskbar);
+        var covered = !raised && (_mirroring || shellInteraction) && IsBelow(taskbar, IntPtr.Zero);
+        var mirror = raised || (shellInteraction && (covered || _mirroring));
+        if (!mirror && _mirroring && covered)
         {
-            _mirroring = raised;
+            // 先恢复独立歌词层，等它回到任务栏上方再撤下副本。
+            if (!PopupCoversLyrics(foreground, taskbar)) ReassertTopmost();
+            mirror = IsBelow(taskbar, IntPtr.Zero);
+        }
+        if (changed || mirror != _mirroring)
+        {
+            _mirroring = mirror;
             PublishSurface();
-            if (!raised && !changed) LayoutEnvironmentChanged?.Invoke();
+            if (!mirror && !changed) LayoutEnvironmentChanged?.Invoke();
         }
     }
 
@@ -258,7 +272,8 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>重新把覆盖层提到置顶窗口的最上层（任务栏被点击后可能盖住歌词）。</summary>
     public void ReassertTopmost()
     {
-        if (_disposed || !_visible || _hwnd == IntPtr.Zero) return;
+        if (_disposed || !_visible || _hwnd == IntPtr.Zero ||
+            TaskbarLayout.IsPreviewVisible(_layout.TaskbarHwnd)) return;
         const uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, flags);
         // HWND_TOP also orders an already-topmost window within its topmost band.
@@ -288,7 +303,7 @@ public sealed class OverlayWindow : IDisposable
             if (_hwnd == IntPtr.Zero) return;
         }
 
-        UpdateSurface();
+        UpdateSurface(foreground, ReadTrayDragState());
         // A native hide does not modify our cached _visible flag.
         // Reconcile actual visibility even if lyrics and layout haven't changed.
         if (!ShouldShow)
@@ -322,7 +337,7 @@ public sealed class OverlayWindow : IDisposable
     {
         var taskbar = _layout.TaskbarHwnd;
         if (_disposed || !_visible || !ShouldShow || taskbar == IntPtr.Zero) return;
-        UpdateSurface();
+        UpdateSurface(foreground, ReadTrayDragState());
         if (_mirroring || !IsBelow(taskbar, IntPtr.Zero) || PopupCoversLyrics(foreground, taskbar)) return;
         ReassertTopmost();
     }
@@ -361,9 +376,12 @@ public sealed class OverlayWindow : IDisposable
 
         if (ShouldShow)
         {
+            // A resized or restored overlay may update its bounds during a taskbar
+            // preview, but must leave the shell's window order alone.
+            var ordering = _mirroring || TaskbarLayout.IsPreviewVisible(_layout.TaskbarHwnd) ? Native.SWP_NOZORDER : 0;
             Native.SetWindowPos(
                 _hwnd, Native.HWND_TOPMOST, _bounds.X, _bounds.Y, _bounds.Width, _bounds.Height,
-                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW);
+                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW | ordering);
             _visible = Native.IsWindowVisible(_hwnd);
             if (_visible) RenderFrame();
         }

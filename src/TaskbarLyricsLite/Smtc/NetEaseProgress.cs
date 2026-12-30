@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using TaskbarLyricsLite.Lyrics;
+using TaskbarLyricsLite.UI;
 
 namespace TaskbarLyricsLite.Smtc;
 
@@ -112,7 +113,10 @@ internal sealed class NetEaseProgress
             var dc = g.GetHdc();
             try
             {
-                if (IntersectClipRect(dc, 0, top, width, bottom) <= 1 ||
+                // PrintWindow asks the player to repaint. Leave its live taskbar
+                // thumbnail untouched while the shell is displaying it.
+                if (TaskbarLayout.IsPreviewVisible(Native.FindWindow("Shell_TrayWnd", null)) ||
+                    IntersectClipRect(dc, 0, top, width, bottom) <= 1 ||
                     !PrintWindow(hwnd, dc, 3 /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */)) return null;
             }
             finally { g.ReleaseHdc(dc); }

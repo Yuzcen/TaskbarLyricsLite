@@ -1371,14 +1371,25 @@ internal static class Program
                         Check(Above(a) && IsWindowVisible(hwnd) && Bounds()==testGap,
                             "adjacent overflow does not prevent restoring the overlay over the taskbar");
 
+                        // Explorer can place the taskbar over the lyrics without switching bands while dragging.
+                        var mirroring = typeof(OverlayWindow).GetField("_mirroring", Hidden)!;
+                        bool IsMirroring() => (bool)mirroring.GetValue(overlay)!;
+                        SetWindowPos(a, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x13);
+                        overlay.UpdateSurface(normal, trayDragging: true);
+                        Check(IsMirroring() && !Above(a), "same-band tray drag selects the taskbar surface");
+                        overlay.UpdateSurface(normal, trayDragging: true);
+                        Check(IsMirroring() && !Above(a), "tray drag keeps the same surface without raising the overlay");
+                        overlay.UpdateSurface(normal, trayDragging: false);
+                        Check(Above(a) && !IsMirroring() && IsWindowVisible(hwnd), "mouse release restores the independent lyrics");
+
                         // Clicking a taskbar thumbnail briefly activates Explorer's full-monitor host.
                         const string previewClass = "XamlExplorerHostIslandWindow";
                         WindowNative.WndProc previewProcedure = WindowNative.DefWindowProc;
                         var previewClassInfo = new WindowNative.WNDCLASSEX
                         {
                             cbSize = Marshal.SizeOf<WindowNative.WNDCLASSEX>(),
-                            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(previewProcedure),
                             hInstance = WindowNative.GetModuleHandle(null),
+                            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(previewProcedure),
                             lpszClassName = previewClass,
                         };
                         Check(WindowNative.RegisterClassEx(ref previewClassInfo) != 0, "register thumbnail island fixture");
@@ -1392,6 +1403,27 @@ internal static class Program
                             Guard(thumbnail);
                             Check(IsWindowVisible(hwnd) && Bounds() == testGap,
                                 "clicking a taskbar preview keeps the lyrics visible with fullscreen hiding enabled");
+
+                            SetWindowPos(thumbnail, IntPtr.Zero, testGap.X, testGap.Y - 210, 150, 200,
+                                Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+                            foreground = normal;
+                            SetWindowPos(a, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x13);
+                            Check(TaskbarLayout.IsPreviewVisible(a) && !Above(a),
+                                "visible thumbnail beside the bar is detected without foreground focus");
+                            foreground = a;
+                            signals.OnReorder(desktop, Native.OBJID_CLIENT);
+                            Guard(a);
+                            Check(IsMirroring() && !Above(a),
+                                "clicking the taskbar before the preview closes selects the in-taskbar lyrics surface");
+                            var resizedGap = Rectangle.Inflate(testGap, -10, 0);
+                            Apply(real.TaskbarRect, resizedGap, real.Scale, a);
+                            Check(IsMirroring() && IsWindowVisible(hwnd) && Bounds() == resizedGap && !Above(a),
+                                "bounds updates keep the lyrics window visible inside the taskbar without reordering windows");
+
+                            ShowWindow(thumbnail, Native.SW_HIDE);
+                            Check(!TaskbarLayout.IsPreviewVisible(a), "hidden thumbnail does not block restoration");
+                            signals.OnReorder(desktop, Native.OBJID_CLIENT);
+                            Check(Above(a) && !IsMirroring(), "closing the preview restores the independent lyrics");
                         }
                         finally
                         {

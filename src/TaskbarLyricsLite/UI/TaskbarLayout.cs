@@ -45,6 +45,28 @@ public static class TaskbarLayout
         catch (EntryPointNotFoundException) { _bandUnavailable = true; return false; }
     }
 
+    internal static bool IsPreviewVisible(IntPtr taskbar)
+    {
+        if (taskbar == IntPtr.Zero || Native.GetWindowThreadProcessId(taskbar, out var explorer) == 0)
+            return false;
+
+        // Windows 11 的缩略图可能显示在更高层的 XAML 宿主中，悬浮时不一定取得前台焦点。
+        return ExplorerPopupVisible(ModernThumbnailClass, explorer) ||
+               ExplorerPopupVisible(ClassicThumbnailClass, explorer);
+    }
+
+    private static bool ExplorerPopupVisible(string className, uint explorer)
+    {
+        for (var hwnd = Native.FindWindowEx(IntPtr.Zero, IntPtr.Zero, className, null);
+             hwnd != IntPtr.Zero;
+             hwnd = Native.FindWindowEx(IntPtr.Zero, hwnd, className, null))
+        {
+            if (Native.IsWindowVisible(hwnd) && !Native.IsIconic(hwnd) &&
+                Native.GetWindowThreadProcessId(hwnd, out var owner) != 0 && owner == explorer) return true;
+        }
+        return false;
+    }
+
     private static IntPtr VisibleOverflow()
     {
         var popup = Native.FindWindow("TopLevelWindowForOverflowXamlIsland", null);
@@ -56,10 +78,23 @@ public static class TaskbarLayout
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
 
-    // 拖动折叠区图标期间不读取重排中的控件，松开后按新的图标边界定位。
-    private static bool TrayDragActive() =>
-        (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1) & 0x8000) != 0 &&
-        VisibleOverflow() != IntPtr.Zero;
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out Native.POINT point);
+
+    // 折叠面板可能在拖动途中关闭，已经开始的拖动要等到松开鼠标才结束。
+    internal static bool IsTrayDragActive(IntPtr taskbar, bool continuing = false)
+    {
+        if (taskbar == IntPtr.Zero || (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1) & 0x8000) == 0)
+            return false;
+        if (continuing) return true;
+        if (!GetCursorPos(out var pointer)) return false;
+
+        bool ContainsPointer(IntPtr window) => window != IntPtr.Zero && Native.IsWindowVisible(window) &&
+            Native.GetWindowRect(window, out var bounds) && bounds.ToRectangle().Contains(pointer.X, pointer.Y);
+
+        return ContainsPointer(VisibleOverflow()) ||
+               ContainsPointer(Native.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null));
+    }
 
     internal static TaskbarLayoutInfo Detect(TaskbarLayoutInfo? previous, bool preferCenter, bool autoAvoid)
     {
@@ -109,7 +144,8 @@ public static class TaskbarLayout
         var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar && previous.MonitorRect == monitorRect &&
             previous.Scale == scale && previous.PreferCenter == preferCenter && previous.AutoAvoid == autoAvoid ? previous.GapRect : null;
         // 面板展开期间只复用同一任务栏、同一屏幕及 DPI 的测量，避免反复查询正在重排的 Explorer。
-        if (previousGap.HasValue && (IsInSystemBand(hwnd) || TrayDragActive()) && GeometryStable()) return previous!;
+        if (previousGap.HasValue && (IsInSystemBand(hwnd) || IsPreviewVisible(hwnd) || IsTrayDragActive(hwnd)) &&
+            GeometryStable()) return previous!;
         var tray = VisibleChildRect(hwnd, "TrayNotifyWnd", bar);
         List<Rectangle>? controls = null;
         try
