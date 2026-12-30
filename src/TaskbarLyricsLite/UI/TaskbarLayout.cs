@@ -81,12 +81,11 @@ public static class TaskbarLayout
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out Native.POINT point);
 
-    // 折叠面板可能在拖动途中关闭，已经开始的拖动要等到松开鼠标才结束。
-    internal static bool IsTrayDragActive(IntPtr taskbar, bool continuing = false)
+    // 拖动托盘图标时复用同一任务栏的布局，避免反复测量正在重排的图标。
+    private static bool IsTrayDragActive(IntPtr taskbar)
     {
         if (taskbar == IntPtr.Zero || (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1) & 0x8000) == 0)
             return false;
-        if (continuing) return true;
         if (!GetCursorPos(out var pointer)) return false;
 
         bool ContainsPointer(IntPtr window) => window != IntPtr.Zero && Native.IsWindowVisible(window) &&

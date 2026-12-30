@@ -5,9 +5,8 @@ using System.Runtime.InteropServices;
 namespace TaskbarLyricsLite.UI;
 
 /// <summary>
-/// 系统面板打开时任务栏可以高于整个桌面层。在任务栏处于普通层时预建一个透明子窗口，
-/// 只在系统层遮住桌面歌词时显示相同像素。子窗口所属线程可能与 Explorer 共享输入队列，
-/// 因此只处理自己的窗口消息与位图，不调用 UIA、不等待主线程，也不在此线程记录日志。
+/// 在任务栏内绘制歌词，使歌词随任务栏一起改变层级。子窗口所属线程可能与 Explorer
+/// 共享输入队列，因此只处理自己的窗口消息与位图，不调用 UIA，也不等待主线程。
 /// </summary>
 internal sealed class TaskbarSurface : IDisposable
 {
@@ -19,13 +18,36 @@ internal sealed class TaskbarSurface : IDisposable
         }
     }
 
+    private sealed record Presentation(IntPtr Parent, IntPtr Child, Rectangle Bounds);
+
     private const int ApplyFrame = 0x8000 + 54;
+    private readonly Action? _presentationChanged;
+    private Presentation? _presented;
     private volatile bool _stopping;
     private IntPtr _dispatcher;
     private Frame? _latest;
     private bool _started;
     private IntPtr _requestedParent;
     private bool _requestedVisible;
+
+    internal TaskbarSurface(Action? presentationChanged = null) => _presentationChanged = presentationChanged;
+
+    internal bool IsPresenting(IntPtr parent, Rectangle bounds)
+    {
+        var presented = Volatile.Read(ref _presented);
+        return presented != null && presented.Parent == parent && presented.Bounds == bounds &&
+            Native.IsWindowVisible(presented.Child) && Native.GetWindowRect(presented.Child, out var current) &&
+            current.ToRectangle() == bounds;
+    }
+
+    private void SetPresentation(IntPtr parent = default, IntPtr child = default, Rectangle bounds = default)
+    {
+        var presented = Volatile.Read(ref _presented);
+        if (child == IntPtr.Zero ? presented == null :
+            presented != null && presented.Child == child && presented.Parent == parent && presented.Bounds == bounds) return;
+        Volatile.Write(ref _presented, child == IntPtr.Zero ? null : new Presentation(parent, child, bounds));
+        _presentationChanged?.Invoke();
+    }
 
     // 仅由主线程发布。最多保留一帧，Explorer 暂时繁忙时也不会堆积。
     internal void Submit(IntPtr parent, Rectangle bounds, IntPtr pixels)
@@ -121,14 +143,20 @@ internal sealed class TaskbarSurface : IDisposable
                 !Native.GetWindowRect(_parent, out var bar) || !bar.ToRectangle().Contains(r) ||
                 !ScreenToClient(_parent, ref origin) || !_surface.Ensure(r.Width, r.Height))
             {
-                Native.ShowWindow(_child, Native.SW_HIDE);
+                Hide();
                 return;
             }
 
             Marshal.Copy(frame.Pixels, 0, _surface.Bits, checked(r.Width * r.Height * 4));
-            if (!_surface.Present(_child)) { Native.ShowWindow(_child, Native.SW_HIDE); return; }
-            Native.SetWindowPos(_child, Native.HWND_TOP, origin.X, origin.Y, r.Width, r.Height,
-                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW);
+            var placed = Native.IsWindowVisible(_child) && Native.GetWindowRect(_child, out var current) &&
+                current.ToRectangle() == r && Native.GetWindow(_child, Native.GW_HWNDPREV) == IntPtr.Zero;
+            if (!_surface.Present(_child) || (!placed && !Native.SetWindowPos(_child, Native.HWND_TOP,
+                origin.X, origin.Y, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW)))
+            {
+                Hide();
+                return;
+            }
+            _source.SetPresentation(_parent, _child, r);
         }
 
         [DllImport("user32.dll")]
@@ -138,6 +166,13 @@ internal sealed class TaskbarSurface : IDisposable
         {
             if (_child != IntPtr.Zero) WindowNative.DestroyWindow(_child);
             _child = _parent = IntPtr.Zero;
+            _source.SetPresentation();
+        }
+
+        private void Hide()
+        {
+            if (Native.IsWindowVisible(_child)) Native.ShowWindow(_child, Native.SW_HIDE);
+            _source.SetPresentation();
         }
 
         public void Dispose()

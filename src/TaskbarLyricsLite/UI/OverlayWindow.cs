@@ -4,13 +4,15 @@ using System.Runtime.InteropServices;
 namespace TaskbarLyricsLite.UI;
 
 /// <summary>
-/// 任务栏歌词覆盖层：一个不激活、不接收鼠标、逐像素透明的置顶分层窗口（WS_EX_LAYERED + UpdateLayeredWindow）。
+/// 歌词优先绘制到任务栏子窗口，子窗口未就绪时使用不激活、不接收鼠标的独立覆盖层。
 /// 只有歌词内容在变化或需要滚动时才跑计时器，静止时零刷新。
 /// </summary>
 public sealed class OverlayWindow : IDisposable
 {
     private const string ClassName = "TaskbarLyricsLiteOverlay";
     private const double AnimDurationMs = 260;
+    private const int TaskbarPresentationChanged = 0x8000 + 55;
+    private const int SurfaceRetryMs = 500;
 
     private static WindowNative.WndProc? s_wndProc;
     private static OverlayWindow? s_current;
@@ -29,7 +31,7 @@ public sealed class OverlayWindow : IDisposable
     private Bitmap? _bitmap;
     private Graphics? _graphics;
     private readonly LayeredBitmap _dib = new();
-    private readonly TaskbarSurface _surface = new();
+    private readonly TaskbarSurface _surface;
     private byte[]? _rowBuffer;
     private bool _visible;
     private bool _suppressed;
@@ -42,12 +44,16 @@ public sealed class OverlayWindow : IDisposable
     private int _direction = 1;
     private bool _updateErrorLogged;
     private TaskbarLayoutInfo _layout = new();
-    private bool _mirroring;
-    private bool _trayDragging;
+    private long _nextSurfaceRetry;
 
     public OverlayWindow(AppSettings settings)
     {
         _settings = settings;
+        _surface = new TaskbarSurface(() =>
+        {
+            var hwnd = Volatile.Read(ref _hwnd);
+            if (hwnd != IntPtr.Zero) Native.PostMessage(hwnd, TaskbarPresentationChanged, IntPtr.Zero, IntPtr.Zero);
+        });
         _timer = new System.Windows.Forms.Timer { Interval = 15 };
         _timer.Tick += (_, _) => OnTick();
         EnsureWindow();
@@ -76,6 +82,9 @@ public sealed class OverlayWindow : IDisposable
                 break;
             case Native.WM_APP_SHOW_SETTINGS:
                 s_current?.ShowSettingsRequested?.Invoke();
+                return IntPtr.Zero;
+            case TaskbarPresentationChanged:
+                s_current?.ReconcilePresentation();
                 return IntPtr.Zero;
         }
 
@@ -156,43 +165,20 @@ public sealed class OverlayWindow : IDisposable
     internal void SetLayout(TaskbarLayoutInfo layout)
     {
         if (_disposed) return;
-        var changed = _layout.TaskbarHwnd != layout.TaskbarHwnd;
+        var previousParent = SurfaceParent;
         _layout = layout;
-        if (changed) _trayDragging = false;
         SetBounds(layout.GapRect ?? Rectangle.Empty, (float)layout.Scale);
-        UpdateSurface(Native.GetForegroundWindow(), ReadTrayDragState(), changed);
+        if (_visible && previousParent != SurfaceParent) PublishSurface();
     }
 
-    private bool ReadTrayDragState() => _trayDragging = TaskbarLayout.IsTrayDragActive(_layout.TaskbarHwnd, _trayDragging);
-
-    // 托盘拖动或缩略图显示时，如果任务栏盖住独立歌词层，由栏内副本接手。
-    internal void UpdateSurface(IntPtr foreground, bool trayDragging, bool changed = false)
-    {
-        if (!_visible || !ShouldShow) return;
-        var taskbar = _layout.TaskbarHwnd;
-        var raised = TaskbarLayout.IsInSystemBand(taskbar);
-        var shellInteraction = trayDragging || TaskbarLayout.IsPreviewVisible(taskbar);
-        var covered = !raised && (_mirroring || shellInteraction) && IsBelow(taskbar, IntPtr.Zero);
-        var mirror = raised || (shellInteraction && (covered || _mirroring));
-        if (!mirror && _mirroring && covered)
-        {
-            // 先恢复独立歌词层，等它回到任务栏上方再撤下副本。
-            if (!PopupCoversLyrics(foreground, taskbar)) ReassertTopmost();
-            mirror = IsBelow(taskbar, IntPtr.Zero);
-        }
-        if (changed || mirror != _mirroring)
-        {
-            _mirroring = mirror;
-            PublishSurface();
-            if (!mirror && !changed) LayoutEnvironmentChanged?.Invoke();
-        }
-    }
+    private IntPtr SurfaceParent => !_layout.MonitorRect.IsEmpty && _layout.TaskbarRect.Contains(_bounds)
+        ? _layout.TaskbarHwnd : IntPtr.Zero;
 
     private void PublishSurface()
     {
-        var parent = _layout.TaskbarHwnd;
-        if (_layout.MonitorRect.IsEmpty || !_layout.TaskbarRect.Contains(_bounds)) parent = IntPtr.Zero;
-        _surface.Submit(parent, _bounds, parent != IntPtr.Zero && _mirroring ? _dib.Bits : IntPtr.Zero);
+        var parent = SurfaceParent;
+        _surface.Submit(parent, _bounds, parent != IntPtr.Zero ? _dib.Bits : IntPtr.Zero);
+        _nextSurfaceRetry = NowMs() + SurfaceRetryMs;
     }
 
     public void SetBounds(Rectangle bounds, float scale)
@@ -202,8 +188,8 @@ public sealed class OverlayWindow : IDisposable
         var boundsChanged = _bounds != bounds;
         var scaleChanged = Math.Abs(_scale - scale) > 0.001f;
         if (!boundsChanged && !scaleChanged && _hwnd != IntPtr.Zero && _style != null &&
-            (ShouldShow ? _visible && Native.IsWindowVisible(_hwnd) &&
-                Native.GetWindowRect(_hwnd, out var current) && current.ToRectangle() == bounds
+            (ShouldShow ? _visible && (_surface.IsPresenting(SurfaceParent, bounds) ||
+                Native.IsWindowVisible(_hwnd) && Native.GetWindowRect(_hwnd, out var current) && current.ToRectangle() == bounds)
                 : !_visible && !Native.IsWindowVisible(_hwnd))) return;
 
         _bounds = bounds;
@@ -272,7 +258,7 @@ public sealed class OverlayWindow : IDisposable
     /// <summary>重新把覆盖层提到置顶窗口的最上层（任务栏被点击后可能盖住歌词）。</summary>
     public void ReassertTopmost()
     {
-        if (_disposed || !_visible || _hwnd == IntPtr.Zero ||
+        if (_disposed || !_visible || !Native.IsWindowVisible(_hwnd) ||
             TaskbarLayout.IsPreviewVisible(_layout.TaskbarHwnd)) return;
         const uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, flags);
@@ -284,7 +270,6 @@ public sealed class OverlayWindow : IDisposable
     {
         _hwnd = IntPtr.Zero;
         _visible = false;
-        _mirroring = false;
         _surface.Submit(IntPtr.Zero, default, IntPtr.Zero);
         _animating = false;
     }
@@ -303,22 +288,17 @@ public sealed class OverlayWindow : IDisposable
             if (_hwnd == IntPtr.Zero) return;
         }
 
-        UpdateSurface(foreground, ReadTrayDragState());
-        // A native hide does not modify our cached _visible flag.
-        // Reconcile actual visibility even if lyrics and layout haven't changed.
         if (!ShouldShow)
         {
             if (_visible || Native.IsWindowVisible(_hwnd)) ApplyVisibility();
             return;
         }
-        if (!_visible || !Native.IsWindowVisible(_hwnd))
-        {
-            ApplyVisibility();
-            if (!_visible) return;
-        }
+        if (!_visible) ApplyVisibility();
+        if (ReconcilePresentation()) return;
+        if (SurfaceParent != IntPtr.Zero && NowMs() >= _nextSurfaceRetry) PublishSurface();
 
         var taskbar = _layout.TaskbarHwnd;
-        if (_mirroring || PopupCoversLyrics(foreground, taskbar)) return;
+        if (PopupCoversLyrics(foreground, taskbar)) return;
         if ((WindowNative.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64() & Native.WS_EX_TOPMOST) == 0)
         {
             ReassertTopmost();
@@ -337,8 +317,7 @@ public sealed class OverlayWindow : IDisposable
     {
         var taskbar = _layout.TaskbarHwnd;
         if (_disposed || !_visible || !ShouldShow || taskbar == IntPtr.Zero) return;
-        UpdateSurface(foreground, ReadTrayDragState());
-        if (_mirroring || !IsBelow(taskbar, IntPtr.Zero) || PopupCoversLyrics(foreground, taskbar)) return;
+        if (ReconcilePresentation() || !IsBelow(taskbar, IntPtr.Zero) || PopupCoversLyrics(foreground, taskbar)) return;
         ReassertTopmost();
     }
 
@@ -376,24 +355,47 @@ public sealed class OverlayWindow : IDisposable
 
         if (ShouldShow)
         {
-            // A resized or restored overlay may update its bounds during a taskbar
-            // preview, but must leave the shell's window order alone.
-            var ordering = _mirroring || TaskbarLayout.IsPreviewVisible(_layout.TaskbarHwnd) ? Native.SWP_NOZORDER : 0;
-            Native.SetWindowPos(
-                _hwnd, Native.HWND_TOPMOST, _bounds.X, _bounds.Y, _bounds.Width, _bounds.Height,
-                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW | ordering);
-            _visible = Native.IsWindowVisible(_hwnd);
-            if (_visible) RenderFrame();
+            _visible = true;
+            RenderFrame();
         }
         else if (_visible || Native.IsWindowVisible(_hwnd))
         {
-            Native.ShowWindow(_hwnd, Native.SW_HIDE);
+            HideFallback();
             _visible = false;
-            _mirroring = false;
             _surface.Submit(IntPtr.Zero, default, IntPtr.Zero);
         }
 
         UpdateTimer();
+    }
+
+    private void HideFallback()
+    {
+        if (Native.IsWindowVisible(_hwnd)) Native.ShowWindow(_hwnd, Native.SW_HIDE);
+    }
+
+    // 等栏内窗口已经提交可见帧后再撤下独立覆盖层。
+    private bool ReconcilePresentation(bool newFrame = false)
+    {
+        if (_disposed || !_visible || !ShouldShow) return false;
+        if (_surface.IsPresenting(SurfaceParent, _bounds))
+        {
+            HideFallback();
+            return true;
+        }
+
+        var shown = Native.IsWindowVisible(_hwnd);
+        if (_dib.Bits != IntPtr.Zero && (newFrame || !shown) && !_dib.Present(_hwnd) && !_updateErrorLogged)
+        {
+            _updateErrorLogged = true;
+            Log.Warn("UpdateLayeredWindow 失败: Win32 错误 " + Marshal.GetLastWin32Error());
+        }
+        if (!shown || !Native.GetWindowRect(_hwnd, out var current) || current.ToRectangle() != _bounds)
+        {
+            var ordering = TaskbarLayout.IsPreviewVisible(_layout.TaskbarHwnd) ? Native.SWP_NOZORDER : 0;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, _bounds.X, _bounds.Y, _bounds.Width, _bounds.Height,
+                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW | ordering);
+        }
+        return false;
     }
 
     private void EnsureBuffers(int width, int height)
@@ -532,14 +534,7 @@ public sealed class OverlayWindow : IDisposable
         }
 
         PublishSurface();
-        if (!_dib.Present(_hwnd))
-        {
-            if (!_updateErrorLogged)
-            {
-                _updateErrorLogged = true;
-                Log.Warn("UpdateLayeredWindow 失败: Win32 错误 " + Marshal.GetLastWin32Error());
-            }
-        }
+        ReconcilePresentation(newFrame: true);
     }
 
     public void Dispose()

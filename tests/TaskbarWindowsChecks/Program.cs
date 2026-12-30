@@ -1178,6 +1178,27 @@ internal static class Program
             Wait(() => !IsWindowVisible(child), "reject even one pixel outside the taskbar");
             surface.Submit(0, default, 0);
             Wait(() => Child()==0, "release child if layout is lost");
+
+            using var overlay = new OverlayWindow(new AppSettings { FontFamily = "Arial", Animate = false });
+            var fallback = (IntPtr)typeof(OverlayWindow).GetField("_hwnd", Hidden)!.GetValue(overlay)!;
+            var layout = new TaskbarLayoutInfo { TaskbarHwnd = bar, TaskbarRect = host.Rectangle,
+                MonitorRect = host.Rectangle, GapRect = gap };
+            overlay.SetLayout(layout);
+            overlay.SetContent("steady test lyrics", "", animate: false);
+            Wait(() => IsWindowVisible(Child()) && !IsWindowVisible(fallback),
+                "normal desktop draws lyrics inside the taskbar before it is raised");
+            var activeSurface = Child();
+            SetWindowPos(bar, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            overlay.OnDesktopReordered(bar);
+            Check(Child() == activeSurface && IsWindowVisible(activeSurface) && !IsWindowVisible(fallback),
+                "raising the taskbar keeps the same visible lyrics surface");
+            overlay.SetSuppressed(true);
+            Wait(() => !IsWindowVisible(activeSurface) && !IsWindowVisible(fallback), "fullscreen hides both surfaces");
+            overlay.SetSuppressed(false);
+            Wait(() => IsWindowVisible(Child()) && !IsWindowVisible(fallback), "lyrics return to the taskbar after fullscreen");
+            overlay.SetLayout(new TaskbarLayoutInfo { TaskbarRect = host.Rectangle, MonitorRect = host.Rectangle, GapRect = gap });
+            Wait(() => Child() == IntPtr.Zero && IsWindowVisible(fallback), "unavailable taskbar surface restores the fallback");
         }
         finally { DestroyWindow(bar); }
     }
@@ -1371,17 +1392,6 @@ internal static class Program
                         Check(Above(a) && IsWindowVisible(hwnd) && Bounds()==testGap,
                             "adjacent overflow does not prevent restoring the overlay over the taskbar");
 
-                        // Explorer can place the taskbar over the lyrics without switching bands while dragging.
-                        var mirroring = typeof(OverlayWindow).GetField("_mirroring", Hidden)!;
-                        bool IsMirroring() => (bool)mirroring.GetValue(overlay)!;
-                        SetWindowPos(a, Native.HWND_TOPMOST, 0, 0, 0, 0, 0x13);
-                        overlay.UpdateSurface(normal, trayDragging: true);
-                        Check(IsMirroring() && !Above(a), "same-band tray drag selects the taskbar surface");
-                        overlay.UpdateSurface(normal, trayDragging: true);
-                        Check(IsMirroring() && !Above(a), "tray drag keeps the same surface without raising the overlay");
-                        overlay.UpdateSurface(normal, trayDragging: false);
-                        Check(Above(a) && !IsMirroring() && IsWindowVisible(hwnd), "mouse release restores the independent lyrics");
-
                         // Clicking a taskbar thumbnail briefly activates Explorer's full-monitor host.
                         const string previewClass = "XamlExplorerHostIslandWindow";
                         WindowNative.WndProc previewProcedure = WindowNative.DefWindowProc;
@@ -1413,17 +1423,16 @@ internal static class Program
                             foreground = a;
                             signals.OnReorder(desktop, Native.OBJID_CLIENT);
                             Guard(a);
-                            Check(IsMirroring() && !Above(a),
-                                "clicking the taskbar before the preview closes selects the in-taskbar lyrics surface");
+                            Check(!Above(a), "foreground repair keeps the fallback below the preview");
                             var resizedGap = Rectangle.Inflate(testGap, -10, 0);
                             Apply(real.TaskbarRect, resizedGap, real.Scale, a);
-                            Check(IsMirroring() && IsWindowVisible(hwnd) && Bounds() == resizedGap && !Above(a),
+                            Check(IsWindowVisible(hwnd) && Bounds() == resizedGap && !Above(a),
                                 "bounds updates keep the lyrics window visible inside the taskbar without reordering windows");
 
                             ShowWindow(thumbnail, Native.SW_HIDE);
                             Check(!TaskbarLayout.IsPreviewVisible(a), "hidden thumbnail does not block restoration");
                             signals.OnReorder(desktop, Native.OBJID_CLIENT);
-                            Check(Above(a) && !IsMirroring(), "closing the preview restores the independent lyrics");
+                            Check(Above(a), "closing the preview restores the fallback");
                         }
                         finally
                         {
