@@ -19,8 +19,8 @@
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <Version>1.0.2</Version>
     <FileVersion>1.0.2.0</FileVersion>
-    <Product>任务栏歌词 Lite</Product>
-    <AssemblyTitle>任务栏歌词 Lite</AssemblyTitle>
+    <Product>$(AssemblyName)</Product>
+    <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
     <Description>基于 SMTC 的轻量任务栏歌词工具，Taskbar-Lyrics 的衍生项目</Description>
     <Company>Taskbar-Lyrics-Lite contributors</Company>
     <Copyright>Copyright (c) 2026 Taskbar-Lyrics-Lite contributors</Copyright>
@@ -29,6 +29,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.8.0" />
     <PackageReference Include="Interop.UIAutomationClient" Version="10.16299.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
   </ItemGroup>
@@ -36,7 +37,21 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="TaskbarLyricsLite.app.ico" />
     <EmbeddedResource Include="UI\SettingsPage.html" LogicalName="TaskbarLyricsLite.SettingsPage.html" />
+    <EmbeddedResource Include="..\..\LICENSE" LogicalName="TaskbarLyricsLite.LICENSE" />
+    <EmbeddedResource Include="..\..\THIRD-PARTY-NOTICES.txt" LogicalName="TaskbarLyricsLite.THIRD-PARTY-NOTICES.txt" />
     <InternalsVisibleTo Include="SettingsSessionChecks" />
+    <InternalsVisibleTo Include="TaskbarWindowsChecks" />
   </ItemGroup>
+
+  <!-- 先解析桌面运行时，避免同时缺少两个框架时启动器只提示下载基础运行时。 -->
+  <Target Name="PreferDesktopRuntimePrompt" BeforeTargets="GenerateBuildRuntimeConfigurationFiles"
+          Condition="'$(SelfContained)' == 'false'">
+    <ItemGroup>
+      <GenerateRuntimeConfigurationFilesInputs Include="$(MSBuildProjectFullPath)" />
+      <_CoreRuntime Include="@(RuntimeFramework)" Condition="'%(RuntimeFramework.Identity)' == 'Microsoft.NETCore.App'" />
+      <RuntimeFramework Remove="@(_CoreRuntime)" />
+      <RuntimeFramework Include="@(_CoreRuntime)" />
+    </ItemGroup>
+  </Target>
 
 </Project>

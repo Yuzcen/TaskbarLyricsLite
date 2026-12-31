@@ -10,6 +10,7 @@ internal static class Native
     public const int GWL_STYLE = -16;
     public const long WS_CAPTION = 0x00C00000L;
     public const uint DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     public const int WS_POPUP = unchecked((int)0x80000000);
     public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
@@ -21,6 +22,7 @@ internal static class Native
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_NOOWNERZORDER = 0x0200;
@@ -28,6 +30,7 @@ internal static class Native
 
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
+    public const int SW_SHOW = 5;
     public const int ULW_ALPHA = 2;
     public const byte AC_SRC_OVER = 0;
     public const byte AC_SRC_ALPHA = 1;
@@ -115,6 +118,9 @@ internal static class Native
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    public static extern IntPtr GetDesktopWindow();
+
+    [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     [DllImport("user32.dll")]
@@ -191,6 +197,7 @@ internal static class Native
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_OBJECT_CREATE = 0x8000;
     public const uint EVENT_OBJECT_REORDER = 0x8004;
+    public const int OBJID_CLIENT = -4;
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;

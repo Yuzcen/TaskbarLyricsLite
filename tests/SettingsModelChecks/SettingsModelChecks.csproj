@@ -7,11 +7,16 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.8.0" />
     <Compile Include="../../src/TaskbarLyricsLite/AppSettings.cs" Link="AppSettings.cs" />
     <Compile Include="../../src/TaskbarLyricsLite/UI/OverlayRenderer.cs" Link="OverlayRenderer.cs" />
     <Compile Include="../../src/TaskbarLyricsLite/Util/Support.cs" Link="Support.cs" />
     <Compile Include="../../src/TaskbarLyricsLite/UI/SettingsForm.cs" Link="SettingsForm.cs" />
+    <Compile Include="../../src/TaskbarLyricsLite/UI/OpenSourceLicenses.cs" Link="OpenSourceLicenses.cs" />
     <Compile Include="../../src/TaskbarLyricsLite/UI/DarkControls.cs" Link="DarkControls.cs" />
     <Compile Include="../../src/TaskbarLyricsLite/Native/NativeMethods.cs" Link="NativeMethods.cs" />
+    <Compile Include="../../src/TaskbarLyricsLite/UI/ReleaseDialog.cs" Link="ReleaseDialog.cs" />
+    <Compile Include="../../src/TaskbarLyricsLite/UI/ReleaseCache.cs" Link="ReleaseCache.cs" />
+    <Compile Include="../../src/TaskbarLyricsLite/UI/PublishedRelease.cs" Link="PublishedRelease.cs" />
   </ItemGroup>
 </Project>
