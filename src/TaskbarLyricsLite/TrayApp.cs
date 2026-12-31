@@ -10,6 +10,7 @@ namespace TaskbarLyricsLite;
 public sealed class TrayApp : ApplicationContext
 {
     private const int AnimHeaderIndex = -2;
+    private const string WaitingMessage = "等待网易云音乐启动";
 
     private readonly bool _demoMode;
     private readonly bool _allowIsolatedOverlay;
@@ -20,6 +21,11 @@ public sealed class TrayApp : ApplicationContext
     private readonly LyricsService _lyrics = new();
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
+    private readonly System.Windows.Forms.Timer _lineTimer = new() { Interval = 40 };
+    private readonly System.Windows.Forms.Timer _updateTimer = new();
+    private CancellationTokenSource? _autoCheck;
+    private string? _lastOfferedTag;
+    private const int DailyInterval = 24 * 60 * 60 * 1000;
     private const int FastLayoutMs = 120, IdleLayoutMs = 800;
     private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = IdleLayoutMs };
     private readonly TaskbarLayoutSignals _layoutSignals;
@@ -38,11 +44,14 @@ public sealed class TrayApp : ApplicationContext
     private bool _runtimeFailed;
 
     private TaskbarLayoutInfo _layout = new();
-    private bool _layoutBusy, _retryIncomplete;
+    private readonly TaskbarProbe _probe = new();
+    private bool _retryIncomplete;
+    private int _layoutGeneration;
     private PlaybackSnapshot _snapshot = new();
     private long _emptySinceTick;
     private string _trackKey = "";
     private bool _hasTrack;
+    private bool _waitingForPlayer;
     private TrackQuery? _query;
     private LyricDocument? _doc;
     private List<LyricLine> _displayLines = new();
@@ -70,11 +79,11 @@ public sealed class TrayApp : ApplicationContext
         if (!File.Exists(AppPaths.SettingsFile)) SettingsStore.Save(_settings);
         _committedSettings = _settings.Clone();
 
-        _watcher.Settings = _settings;
         _overlay = new OverlayWindow(_settings);
         _overlay.ShowSettingsRequested += ShowSettings;
         _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
-        _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh);
+        _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh,
+            () => _overlay.OnDesktopReordered(Native.GetForegroundWindow()));
 
         if (!_demoMode && !AppPaths.IsIsolated) AutoStart.Apply(_settings.AutoStart);
 
@@ -84,12 +93,13 @@ public sealed class TrayApp : ApplicationContext
         if (_demoMode) SetupDemo();
 
         _pollTimer.Tick += async (_, _) => await PollTickAsync();
-        _layoutTimer.Tick += (_, _) => RefreshLayout();
+        _lineTimer.Tick += (_, _) => UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
+        _layoutTimer.Tick += async (_, _) => await RefreshLayoutAsync();
         _zTimer.Tick += (_, _) => OnTopmostTick();
         _pollTimer.Start();
         _layoutTimer.Start();
         _zTimer.Start();
-        RefreshLayout(); // 把刚创建的托盘图标也算进去
+        RequestLayoutRefresh(); // 在 WinForms 消息循环启动后再异步测量
 
         // 前台窗口切换（例如点到任务栏）时立刻检查一次 z 序，不等定时器轮询，避免歌词被任务栏盖住闪一下。
         _foregroundHookProc = (_, _, _, _, _, _, _) =>
@@ -102,6 +112,8 @@ public sealed class TrayApp : ApplicationContext
             Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
             IntPtr.Zero, _foregroundHookProc, 0, 0,
             Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS);
+        _updateTimer.Tick += async (_, _) => await CheckAutomaticallyAsync();
+        ScheduleUpdateCheck();
         if (showSettings) ShowSettings();
     }
 
@@ -115,17 +127,7 @@ public sealed class TrayApp : ApplicationContext
 
     private void BuildTray()
     {
-        _menu = new ContextMenuStrip
-        {
-            ShowImageMargin = true,
-            Font = new Font("Microsoft YaHei UI", 9.5f),
-            Renderer = new DarkMenuRenderer(),
-            ForeColor = Color.FromArgb(240, 240, 245),
-            BackColor = Color.FromArgb(35, 35, 42),
-        };
-
-        _miNowPlaying.ForeColor = Color.FromArgb(150, 150, 168);
-        _miNowPlaying.Font = new Font(_menu.Font, FontStyle.Regular);
+        _menu = new TrayMenu();
 
         var miSettings = new ToolStripMenuItem("设置...") { Font = new Font(_menu.Font, FontStyle.Bold) };
         miSettings.Click += (_, _) => ShowSettings();
@@ -178,21 +180,69 @@ public sealed class TrayApp : ApplicationContext
         _miAutoStart.Checked = _committedSettings.AutoStart;
         _miNowPlaying.Text = _hasTrack && _query != null
             ? "正在播放：" + Truncate($"{_query.Title} - {_query.Artist}", 34)
-            : "未在播放";
+            : _waitingForPlayer ? WaitingMessage : "未在播放";
     }
 
     private static string Truncate(string text, int max)
         => text.Length <= max ? text : text[..(max - 1)] + "…";
+
+    internal static void PresentSettings(Form form)
+    {
+        if (form.WindowState == FormWindowState.Minimized)
+            form.WindowState = FormWindowState.Normal;
+        if (!form.Visible) form.Show();
+        if (form.IsDisposed || !form.IsHandleCreated) return;
+        // 隐藏启动时，首次 Show 后 WinForms 的 Visible 可能与实际 HWND 状态不同。
+        if (!Native.IsWindowVisible(form.Handle))
+            Native.ShowWindow(form.Handle, Native.SW_SHOW);
+        form.Activate();
+        form.BringToFront();
+        Native.SetForegroundWindow(form.Handle);
+    }
+
+    private void ScheduleUpdateCheck(int delay = 15000)
+    {
+        _updateTimer.Stop();
+        _autoCheck?.Cancel();
+        if (_demoMode || !_committedSettings.AutoCheckUpdates) return;
+        _updateTimer.Interval = delay;
+        _updateTimer.Start();
+    }
+
+    private async Task CheckAutomaticallyAsync()
+    {
+        _updateTimer.Stop();
+        if (!_committedSettings.AutoCheckUpdates) return;
+        if (_fullscreenHidden) { ScheduleUpdateCheck(60000); return; }
+        using var request = new CancellationTokenSource();
+        _autoCheck = request;
+        try
+        {
+            var latest = await PublishedRelease.CheckAsync(request.Token);
+            if (request.IsCancellationRequested || latest == null || latest.Tag == _lastOfferedTag) return;
+            if (_fullscreenHidden) { ScheduleUpdateCheck(60000); return; }
+            _lastOfferedTag = latest.Tag;
+            ShowSettings();
+            if (_webSettingsForm != null) _webSettingsForm.ShowUpdate(latest);
+            else if (_settingsForm != null) ReleaseDialog.Open(_settingsForm, latest);
+        }
+        catch (Exception ex)
+        {
+            if (!request.IsCancellationRequested) Log.Warn("自动检查更新失败 " + PublishedRelease.ErrorText(ex));
+        }
+        finally
+        {
+            if (_autoCheck == request) _autoCheck = null;
+            if (!request.IsCancellationRequested) ScheduleUpdateCheck(DailyInterval);
+        }
+    }
 
     private void ShowSettings()
     {
         Log.Info("[界面] 打开设置窗口");
         if (_webSettingsForm is { IsDisposed: false })
         {
-            if (_webSettingsForm.WindowState == FormWindowState.Minimized)
-                _webSettingsForm.WindowState = FormWindowState.Normal;
-            _webSettingsForm.Activate();
-            _webSettingsForm.BringToFront();
+            _webSettingsForm.Present();
             return;
         }
 
@@ -200,19 +250,25 @@ public sealed class TrayApp : ApplicationContext
         {
             var session = new SettingsEditSession(_committedSettings, ApplyRuntimeSettings, CommitSettings);
             var form = new WebSettingsForm(session, OpenLogs);
+            form.ManualCheckStarted += () => ScheduleUpdateCheck(DailyInterval);
             _editSession = session;
             _webSettingsForm = form;
-            form.FormClosed += (_, _) => ReleaseWebSettings(form);
+            form.FormClosed += (_, _) =>
+            {
+                ReleaseWebSettings(form);
+                if (form.ExitRequested) ExitApplication();
+            };
             form.Disposed += (_, _) => ReleaseWebSettings(form);
             form.RuntimeFailed += () =>
             {
                 _runtimeFailed = true;
+                var pending = form.PendingUpdate;
                 ReleaseWebSettings(form);
                 ShowNativeSettings();
+                if (pending != null && _settingsForm is { } native)
+                    native.BeginInvoke(() => ReleaseDialog.Open(native, pending));
             };
-            form.Show();
-            form.Activate();
-            Native.SetForegroundWindow(form.Handle);
+            form.Present();
             return;
         }
 
@@ -232,14 +288,12 @@ public sealed class TrayApp : ApplicationContext
         if (_settingsForm == null || _settingsForm.IsDisposed)
         {
             _settingsForm = new SettingsForm(_settings);
+            _settingsForm.ManualCheckStarted += () => ScheduleUpdateCheck(DailyInterval);
             _settingsForm.SettingsChanged += OnNativeSettingsChanged;
         }
         else _settingsForm.UpdateSettings(_settings);
 
-        if (!_settingsForm.Visible) _settingsForm.Show();
-        _settingsForm.Activate();
-        _settingsForm.BringToFront();
-        Native.SetForegroundWindow(_settingsForm.Handle);
+        PresentSettings(_settingsForm);
     }
 
     private static string? OpenLogs()
@@ -261,11 +315,16 @@ public sealed class TrayApp : ApplicationContext
     {
         if (_webSettingsForm is { IsDisposed: false } form)
         {
-            form.Close();
-            if (!form.IsDisposed) return; // unfinished settings: user chose cancel
+            // 退出确认异步完成，仅在设置窗口真正关闭后继续退出。
+            form.RequestExit();
+            return;
         }
+        _autoCheck?.Cancel();
+        _updateTimer.Dispose();
         _pollTimer.Stop();
+        _lineTimer.Stop();
         _layoutTimer.Stop();
+        _layoutGeneration++;
         _layoutSignals.Dispose();
         _zTimer.Stop();
         if (_foregroundHook != IntPtr.Zero)
@@ -337,6 +396,7 @@ public sealed class TrayApp : ApplicationContext
         }
 
         _committedSettings = next.Clone();
+        if (previous.AutoCheckUpdates != next.AutoCheckUpdates) ScheduleUpdateCheck();
         UpdateMenuChecks();
         return null;
     }
@@ -346,11 +406,14 @@ public sealed class TrayApp : ApplicationContext
         var previous = _settings;
         next.Normalize();
         _settings = next.Clone();
-        _watcher.Settings = _settings;
-        if (previous.AutoAvoid != _settings.AutoAvoid || previous.EffectiveAlignment != _settings.EffectiveAlignment)
+        if (previous.ShowLyrics != _settings.ShowLyrics || previous.AutoAvoid != _settings.AutoAvoid ||
+            previous.EffectiveAlignment != _settings.EffectiveAlignment)
         {
             _retryIncomplete = false;
-            RefreshLayout();
+            _layoutGeneration++;
+            _layout = new();
+            ApplyLayoutToOverlay();
+            RequestLayoutRefresh();
         }
         _overlay.ApplySettings(_settings);
 
@@ -370,7 +433,7 @@ public sealed class TrayApp : ApplicationContext
                 var demo = ResolveLine(_demoIndex);
                 SetShown(demo.Primary, demo.Secondary, animate: false);
             }
-            else UpdateContentForPosition(_snapshot.PositionMs, animate: false);
+            else UpdateContentForPosition(_watcher.CurrentPosition, animate: false);
         }
 
         RefreshForegroundVisibility();
@@ -398,7 +461,7 @@ public sealed class TrayApp : ApplicationContext
             PlaybackSnapshot snap;
             try
             {
-                snap = await _watcher.PollAsync();
+                snap = await _watcher.PollAsync(_settings.ShowLyrics && !_fullscreenHidden);
             }
             catch (Exception ex)
             {
@@ -406,25 +469,7 @@ public sealed class TrayApp : ApplicationContext
                 snap = new PlaybackSnapshot();
             }
 
-            if (!snap.HasSession)
-            {
-                if (_emptySinceTick == 0) _emptySinceTick = now;
-                if (now - _emptySinceTick >= 1200) ClearTrack();
-                ApplyOverlayState();
-                return;
-            }
-
-            _emptySinceTick = 0;
-            _snapshot = snap;
-
-            var key = snap.TrackKey;
-            if (!_hasTrack || key != _trackKey)
-            {
-                StartTrack(snap);
-            }
-
-            if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: true);
-            ApplyOverlayState();
+            ApplyPlayback(snap, now);
         }
         catch (Exception ex)
         {
@@ -434,6 +479,34 @@ public sealed class TrayApp : ApplicationContext
         {
             _polling = false;
         }
+    }
+
+    internal void ApplyPlayback(PlaybackSnapshot snap, long now)
+    {
+        if (!snap.HasSession)
+        {
+            _lineTimer.Stop();
+            if (_emptySinceTick == 0) _emptySinceTick = now;
+            if (snap.WaitingForPlayer || _waitingForPlayer || now - _emptySinceTick >= 1200)
+                ClearTrack(snap.WaitingForPlayer);
+            ApplyOverlayState();
+            return;
+        }
+
+        _emptySinceTick = 0;
+        _snapshot = snap;
+
+        var key = snap.TrackKey;
+        if (!_hasTrack || key != _trackKey)
+        {
+            StartTrack(snap);
+        }
+
+        if (_hasTrack) UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
+        if (snap.Jumped && _currentIndex >= 0 && _currentIndex < _displayLines.Count)
+            Log.Info($"[定位] 位置={snap.PositionMs}ms 行号={_currentIndex + 1} 行起点={_displayLines[_currentIndex].Time:F3}s 偏移={_settings.LyricOffsetMs}ms");
+        _lineTimer.Enabled = snap.Playing && _displayLines.Count > 0 && _settings.ShowLyrics && !_fullscreenHidden;
+        ApplyOverlayState();
     }
 
     private void LogPollError(string message)
@@ -447,7 +520,8 @@ public sealed class TrayApp : ApplicationContext
 
     private void ApplyOverlayState()
     {
-        var show = _settings.ShowLyrics && _hasTrack && !_fullscreenHidden && (!AppPaths.IsIsolated || _allowIsolatedOverlay);
+        var show = _settings.ShowLyrics && (_hasTrack || _waitingForPlayer) && !_fullscreenHidden &&
+                   (!AppPaths.IsIsolated || _allowIsolatedOverlay);
         _overlay.SetSuppressed(!show);
     }
 
@@ -460,6 +534,13 @@ public sealed class TrayApp : ApplicationContext
 
     private void OnTopmostTick()
     {
+        if (_layout.TaskbarHwnd != IntPtr.Zero && !Native.IsWindow(_layout.TaskbarHwnd))
+        {
+            _layoutGeneration++;
+            _layout = new();
+            ApplyLayoutToOverlay();
+            RequestLayoutRefresh();
+        }
         // Focus changes must not have to wait for an asynchronous SMTC poll to show/hide lyrics.
         RefreshForegroundVisibility();
         _overlay.EnsureAboveTaskbar();
@@ -473,14 +554,31 @@ public sealed class TrayApp : ApplicationContext
         if (_layoutTimer.Enabled && _layoutTimer.Interval != FastLayoutMs) _layoutTimer.Interval = FastLayoutMs;
     }
 
-    private void RefreshLayout()
+    private async Task RefreshLayoutAsync()
     {
-        if (_layoutBusy) return;
-        _layoutBusy = true;
+        var generation = _layoutGeneration;
         try
         {
             _layoutTimer.Interval = IdleLayoutMs;
-            var layout = TaskbarLayout.Detect(_layout, _settings.EffectiveAlignment == TextAlignment.Center, _settings.AutoAvoid);
+            if (!_settings.ShowLyrics)
+            {
+                _layoutSignals.Track(IntPtr.Zero);
+                return;
+            }
+            var previous = _layout;
+            var center = _settings.EffectiveAlignment == TextAlignment.Center;
+            // 固定居中只读取 Win32 几何信息，即使先前的 UIA 调用未返回也能切换。
+            var layout = _settings.AutoAvoid
+                ? await _probe.MeasureAsync(() => TaskbarLayout.Detect(previous, center, true))
+                : TaskbarLayout.Detect(previous, center, false);
+            if (generation != _layoutGeneration || layout == null) return;
+            if (layout.TaskbarHwnd != Native.FindWindow("Shell_TrayWnd", null))
+            {
+                _layout = new();
+                ApplyLayoutToOverlay();
+                RequestLayoutRefresh();
+                return;
+            }
             _layoutSignals.Track(layout.TaskbarHwnd);
 
             // 只给同一栏的一次不完整 UIA 快照一个短重试；明确没有空间/已折叠则立即让位。
@@ -507,6 +605,7 @@ public sealed class TrayApp : ApplicationContext
         }
         catch (Exception ex)
         {
+            if (generation != _layoutGeneration) return;
             LogPollError("任务栏布局探测失败: " + ex.Message);
             if (_layout.GapRect.HasValue)
             {
@@ -515,7 +614,6 @@ public sealed class TrayApp : ApplicationContext
                 RequestLayoutRefresh();
             }
         }
-        finally { _layoutBusy = false; }
     }
 
     private void ApplyLayoutToOverlay() => _overlay.SetLayout(_layout);
@@ -524,6 +622,7 @@ public sealed class TrayApp : ApplicationContext
 
     private void StartTrack(PlaybackSnapshot snap)
     {
+        _waitingForPlayer = false;
         _trackKey = snap.TrackKey;
         _hasTrack = true;
         _doc = null;
@@ -549,7 +648,7 @@ public sealed class TrayApp : ApplicationContext
 
         Log.Info($"[曲目] {snap.Title} - {snap.Artist} | 应用={snap.SourceApp} " +
                  $"时长={(snap.DurationMs > 0 ? (snap.DurationMs / 1000.0).ToString("F0") + "s" : "未知")} " +
-                 $"进度来源={(snap.TimelineReliable ? "SMTC 时间轴" : "估算")}");
+                 $"进度来源={snap.ProgressSource}");
         UpdateMenuChecks();
 
         // 立即显示开场卡片（歌名/歌手），网络查询在后台进行
@@ -560,7 +659,7 @@ public sealed class TrayApp : ApplicationContext
         if (cached != null)
         {
             ApplyDocument(cached);
-            UpdateContentForPosition(snap.PositionMs, animate: true);
+            UpdateContentForPosition(snap.PositionMs, animate: !snap.Jumped);
             return;
         }
 
@@ -574,7 +673,7 @@ public sealed class TrayApp : ApplicationContext
             var doc = await _lyrics.ResolveAsync(query, ct);
             if (ct.IsCancellationRequested || generation != _loadGeneration || !_hasTrack) return;
             ApplyDocument(doc);
-            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+            UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
             ApplyOverlayState();
         }
         catch (OperationCanceledException)
@@ -586,7 +685,7 @@ public sealed class TrayApp : ApplicationContext
             Log.Error("歌词加载失败", ex);
             if (generation != _loadGeneration || !_hasTrack) return;
             ApplyDocument(new LyricDocument());
-            UpdateContentForPosition(_snapshot.PositionMs, animate: true);
+            UpdateContentForPosition(_watcher.CurrentPosition, animate: true);
         }
     }
 
@@ -598,7 +697,7 @@ public sealed class TrayApp : ApplicationContext
 
         if (settings.ShowTitleCard)
         {
-            lines.Add(new LyricLine { Time = -1, Text = query.Title, Translation = query.Artist });
+            lines.Add(new LyricLine { Time = -1, Text = FormatTitle(query.Title), Translation = query.Artist });
         }
 
         lines.AddRange(doc.Lines);
@@ -608,13 +707,16 @@ public sealed class TrayApp : ApplicationContext
     private void ApplyDocument(LyricDocument doc)
     {
         _doc = doc;
+        _watcher.MatchedDurationMs = doc.MatchedDurationMs;
         if (_query == null) return;
         _displayLines = BuildDisplayLines(_query, _settings, doc, out _infoMode);
         _currentIndex = AnimHeaderIndex;
     }
 
-    private void ClearTrack()
+    private void ClearTrack(bool waitingForPlayer)
     {
+        if (!_hasTrack && _waitingForPlayer == waitingForPlayer) return;
+        _waitingForPlayer = waitingForPlayer;
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = null;
@@ -628,8 +730,20 @@ public sealed class TrayApp : ApplicationContext
         _currentIndex = AnimHeaderIndex;
         _shownPrimary = _shownSecondary = "";
         _snapshot = new PlaybackSnapshot();
-        _overlay.Clear();
+        if (waitingForPlayer) SetShown(WaitingMessage, "", animate: false);
+        else _overlay.Clear();
         UpdateMenuChecks();
+    }
+
+    // 只装饰歌名卡，保留原始曲名用于检索、进度匹配和缓存。
+    internal static string FormatTitle(string title)
+    {
+        title = title.Trim();
+        if (title.Length == 0) return "";
+        const string pairs = "「」『』《》〈〉【】〔〕〖〗〘〙〚〛（）［］｛｝＜＞｢｣()[]{}<>“”‘’＂＂＇＇\"\"''«»‹›";
+        for (var i = 0; title.Length >= 2 && i < pairs.Length; i += 2)
+            if (title[0] == pairs[i] && title[^1] == pairs[i + 1]) return title;
+        return $"「{title}」";
     }
 
     private (string Primary, string Secondary) BuildHeader(string title, string artist)
@@ -640,7 +754,7 @@ public sealed class TrayApp : ApplicationContext
             SecondaryMode.NextOnly => "",
             _ => artist,
         };
-        return (title, secondary);
+        return (FormatTitle(title), secondary);
     }
 
     private (string Primary, string Secondary) ResolveLine(int index)
@@ -663,7 +777,7 @@ public sealed class TrayApp : ApplicationContext
     {
         var title = _query?.Title ?? _snapshot.Title;
         var status = _doc?.PureMusic == true ? "纯音乐，请欣赏" : "暂无歌词";
-        return (title, status);
+        return (FormatTitle(title), status);
     }
 
     private void UpdateContentForPosition(long positionMs, bool animate)
@@ -728,7 +842,7 @@ public sealed class TrayApp : ApplicationContext
         _infoMode = false;
         _displayLines = new List<LyricLine>
         {
-            new() { Time = -1, Text = "晴天", Translation = "周杰伦" },
+            new() { Time = -1, Text = FormatTitle(_query.Title), Translation = _query.Artist },
             new() { Time = 0, Text = "故事的小黄花", Translation = "The little yellow flower of the story" },
             new() { Time = 3, Text = "从出生那年就飘着", Translation = "Has been drifting since the year I was born" },
             new() { Time = 6, Text = "童年的荡秋千", Translation = "The swing of my childhood" },
@@ -748,56 +862,5 @@ public sealed class TrayApp : ApplicationContext
         var content = ResolveLine(_demoIndex);
         SetShown(content.Primary, content.Secondary, animate: true);
         _demoNextTick = now + (content.Primary.Length > 30 ? 9000 : 3000);
-    }
-
-    // ---------------------------------------------------------------- 菜单样式
-
-    private sealed class DarkColorTable : ProfessionalColorTable
-    {
-        private static readonly Color Bg = Color.FromArgb(35, 35, 42);
-        private static readonly Color Hover = Color.FromArgb(56, 66, 96);
-
-        public override Color ToolStripDropDownBackground => Bg;
-        public override Color MenuBorder => Color.FromArgb(72, 72, 88);
-        public override Color MenuItemBorder => Color.FromArgb(90, 120, 190);
-        public override Color MenuItemSelected => Hover;
-        public override Color MenuItemSelectedGradientBegin => Hover;
-        public override Color MenuItemSelectedGradientEnd => Hover;
-        public override Color MenuItemPressedGradientBegin => Bg;
-        public override Color MenuItemPressedGradientEnd => Bg;
-        public override Color ImageMarginGradientBegin => Bg;
-        public override Color ImageMarginGradientMiddle => Bg;
-        public override Color ImageMarginGradientEnd => Bg;
-        public override Color SeparatorDark => Color.FromArgb(64, 64, 78);
-        public override Color SeparatorLight => Color.FromArgb(64, 64, 78);
-    }
-
-    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public DarkMenuRenderer() : base(new DarkColorTable())
-        {
-            RoundedEdges = false;
-        }
-
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
-        {
-            using var font = new Font("Segoe UI Symbol", 9.5f, FontStyle.Bold);
-            TextRenderer.DrawText(
-                e.Graphics, "✓", font, e.ImageRectangle, Color.FromArgb(122, 167, 255),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        }
-
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-        {
-            if (!e.Item.Selected || !e.Item.Enabled)
-            {
-                base.OnRenderMenuItemBackground(e);
-                return;
-            }
-
-            var rect = new Rectangle(2, 0, e.Item.Width - 4, e.Item.Height);
-            using var brush = new SolidBrush(Color.FromArgb(56, 66, 96));
-            e.Graphics.FillRectangle(brush, rect);
-        }
     }
 }

@@ -29,7 +29,10 @@ try
         }
         """);
     var old = SettingsStore.Load();
-    Check(!old.ShowLyrics && old.IncludeOtherPlayers && !old.ShowTitleCard && !old.Animate, "legacy bools");
+    Check(old.AutoCheckUpdates, "missing update preference defaults on");
+    Check(old.SettingsMotion == MotionMode.System, "legacy motion follows Windows");
+    old.SettingsMotion = MotionMode.On;
+    Check(!old.ShowLyrics && !old.ShowTitleCard && !old.Animate, "legacy bools");
     Check(old.Secondary == SecondaryMode.NextOnly, "legacy mode");
     Check(old.FontFamily == "Segoe UI" && old.PrimarySize == 16.5f && old.SecondarySize == 11f, "legacy font sizes");
     Check(!old.PrimaryBold && old.SecondaryBold && !old.PrimaryItalic && !old.PrimaryUnderline &&
@@ -44,7 +47,12 @@ try
     old.AutoAvoid = false;
     Check(old.EffectiveAlignment == TaskbarLyricsLite.TextAlignment.Center, "avoidance disabled centers while retaining preference");
     Check(SettingsStore.TrySave(old, out var error) && error is null, "save succeeds");
+    Check(!File.ReadAllText(AppPaths.SettingsFile).Contains("IncludeOtherPlayers"), "legacy player opt-in is ignored");
     var newer = SettingsStore.Load();
+    Check(newer.SettingsMotion == MotionMode.On && !newer.Animate, "independent settings motion saved");
+    newer.SettingsMotion = (MotionMode)999;
+    newer.Normalize();
+    Check(newer.SettingsMotion == MotionMode.System, "invalid motion mode follows Windows");
     Check(newer.PrimaryItalic && newer.PrimaryUnderline && newer.SecondaryItalic && !newer.SecondaryUnderline, "B/I/U persisted separately");
     Check(!newer.AutoAvoid && newer.Alignment == TaskbarLyricsLite.TextAlignment.Right, "stored alignment retained");
     Check(newer.PrimaryColor == old.PrimaryColor && newer.LyricOffsetMs == old.LyricOffsetMs && newer.AutoStart == old.AutoStart, "existing fields roundtrip");
@@ -115,7 +123,12 @@ try
             AppSettings? changed = null;
             form.SettingsChanged += s => changed = s;
             ToggleSwitch Switch(string name) => form.Controls.OfType<ToggleSwitch>().Single(c => c.AccessibleName == name);
-            Check(form.Controls.OfType<ToggleSwitch>().Count() == 13, "all native fallback switches present");
+            Check(form.Controls.OfType<ToggleSwitch>().Count() == 13 &&
+                  !form.Controls.OfType<ToggleSwitch>().Any(c => c.AccessibleName == "同时识别其他播放器"),
+                  "native settings omit the retired multi-player option");
+            Check(Switch("自动检查版本更新").Checked, "automatic update default on");
+            Switch("自动检查版本更新").Checked = false;
+            Check(changed?.AutoCheckUpdates == false, "automatic check toggle applied");
             Switch("显示歌词").Checked = false;
             Check(changed is { ShowLyrics: false }, "fallback show lyrics applied");
             Switch("主歌词斜体").Checked = true;

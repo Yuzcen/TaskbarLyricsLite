@@ -20,12 +20,80 @@ public sealed class TaskbarLayoutInfo
 /// <summary>在主屏任务栏可见控件之间选取安全的歌词区域。失败不等于空白。</summary>
 public static class TaskbarLayout
 {
+    private const string ModernThumbnailClass = "XamlExplorerHostIslandWindow";
+    private const string ClassicThumbnailClass = "TaskListThumbnailWnd";
     private static IUIAutomation? _uia;
     private static IUIAutomationCondition? _frameCondition, _controlsCondition;
     private static IUIAutomationCacheRequest? _cache;
     private static bool _uiaErrorLogged;
 
     public static TaskbarLayoutInfo Detect() => Detect(null, true, true);
+
+    // 只读比较，绝不改变系统窗口的层级。部分 Windows 版本不导出此入口。
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    private static bool _bandUnavailable;
+
+    internal static bool IsInSystemBand(IntPtr window)
+    {
+        if (_bandUnavailable || window == IntPtr.Zero) return false;
+        try
+        {
+            // 默认桌面为 0/1。打开开始菜单或通知区域时，Explorer 可将任务栏提升到系统专用层。
+            return GetWindowBand(window, out var band) && band > 1;
+        }
+        catch (EntryPointNotFoundException) { _bandUnavailable = true; return false; }
+    }
+
+    internal static bool IsPreviewVisible(IntPtr taskbar)
+    {
+        if (taskbar == IntPtr.Zero || Native.GetWindowThreadProcessId(taskbar, out var explorer) == 0)
+            return false;
+
+        // Windows 11 的缩略图可能显示在更高层的 XAML 宿主中，悬浮时不一定取得前台焦点。
+        return ExplorerPopupVisible(ModernThumbnailClass, explorer) ||
+               ExplorerPopupVisible(ClassicThumbnailClass, explorer);
+    }
+
+    private static bool ExplorerPopupVisible(string className, uint explorer)
+    {
+        for (var hwnd = Native.FindWindowEx(IntPtr.Zero, IntPtr.Zero, className, null);
+             hwnd != IntPtr.Zero;
+             hwnd = Native.FindWindowEx(IntPtr.Zero, hwnd, className, null))
+        {
+            if (Native.IsWindowVisible(hwnd) && !Native.IsIconic(hwnd) &&
+                Native.GetWindowThreadProcessId(hwnd, out var owner) != 0 && owner == explorer) return true;
+        }
+        return false;
+    }
+
+    private static IntPtr VisibleOverflow()
+    {
+        var popup = Native.FindWindow("TopLevelWindowForOverflowXamlIsland", null);
+        if (popup == IntPtr.Zero || !Native.IsWindowVisible(popup))
+            popup = Native.FindWindow("NotifyIconOverflowWindow", null);
+        return popup != IntPtr.Zero && Native.IsWindowVisible(popup) ? popup : IntPtr.Zero;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out Native.POINT point);
+
+    // 拖动托盘图标时复用同一任务栏的布局，避免反复测量正在重排的图标。
+    private static bool IsTrayDragActive(IntPtr taskbar)
+    {
+        if (taskbar == IntPtr.Zero || (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped ? 2 : 1) & 0x8000) == 0)
+            return false;
+        if (!GetCursorPos(out var pointer)) return false;
+
+        bool ContainsPointer(IntPtr window) => window != IntPtr.Zero && Native.IsWindowVisible(window) &&
+            Native.GetWindowRect(window, out var bounds) && bounds.ToRectangle().Contains(pointer.X, pointer.Y);
+
+        return ContainsPointer(VisibleOverflow()) ||
+               ContainsPointer(Native.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null));
+    }
 
     internal static TaskbarLayoutInfo Detect(TaskbarLayoutInfo? previous, bool preferCenter, bool autoAvoid)
     {
@@ -74,15 +142,23 @@ public static class TaskbarLayout
 
         var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar && previous.MonitorRect == monitorRect &&
             previous.Scale == scale && previous.PreferCenter == preferCenter && previous.AutoAvoid == autoAvoid ? previous.GapRect : null;
+        // 面板展开期间只复用同一任务栏、同一屏幕及 DPI 的测量，避免反复查询正在重排的 Explorer。
+        if (previousGap.HasValue && (IsInSystemBand(hwnd) || IsPreviewVisible(hwnd) || IsTrayDragActive(hwnd)) &&
+            GeometryStable()) return previous!;
         var tray = VisibleChildRect(hwnd, "TrayNotifyWnd", bar);
         List<Rectangle>? controls = null;
         try
         {
-            if (TryReadControls(hwnd, bar, tray, out var occupied)) controls = occupied;
+            if (TryReadControls(hwnd, bar, tray, out var occupied))
+            {
+                controls = occupied;
+                _uiaErrorLogged = false;
+            }
         }
+        catch (TimeoutException) { throw; } // 交由调度器退避，避免立即重试
         catch (Exception ex)
         {
-            if (!_uiaErrorLogged) { _uiaErrorLogged = true; Log.Warn("任务栏 UIA 暂不可用: " + ex.Message); }
+            if (!_uiaErrorLogged) { _uiaErrorLogged = true; Log.Warn($"任务栏 UIA 暂不可用 (0x{ex.HResult:X8}) {ex.Message}"); }
         }
 
         var modern = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
@@ -102,7 +178,7 @@ public static class TaskbarLayout
     private static bool TryReadControls(IntPtr hwnd, Rectangle bar, Rectangle? tray, out List<Rectangle> occupied)
     {
         occupied = new List<Rectangle>();
-        _uia ??= new CUIAutomation();
+        _uia ??= new CUIAutomation8 { ConnectionTimeout = 500, TransactionTimeout = 500 };
         _frameCondition ??= _uia.CreateOrConditionFromArray(new[] {
             _uia.CreatePropertyCondition(UIA_PropertyIds.UIA_ClassNamePropertyId, "Windows.UI.Input.InputSite.WindowClass"),
             _uia.CreatePropertyCondition(UIA_PropertyIds.UIA_ClassNamePropertyId, "Taskbar.TaskbarFrameAutomationPeer"),
@@ -168,6 +244,15 @@ public static class TaskbarLayout
             Native.IsIconic(window)) return false;
         var className = Native.ClassNameOf(window);
         if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
+
+        // 点击缩略图时，Explorer 可能短暂激活一个覆盖整个屏幕的预览宿主。
+        if (className is (ModernThumbnailClass or ClassicThumbnailClass) && taskbarHwnd != IntPtr.Zero &&
+            Native.GetWindowThreadProcessId(taskbarHwnd, out var explorer) != 0 &&
+            Native.GetWindowThreadProcessId(window, out var owner) != 0 && owner == explorer) return false;
+
+        // 开始菜单和搜索有时报告整个屏幕为窗口边界。仍要对普通桌面层的全屏应用生效。
+        if (className is ("Windows.UI.Core.CoreWindow" or "Xaml_WindowedPopupClass" or
+            "TopLevelWindowForOverflowXamlIsland" or "NotifyIconOverflowWindow") && IsInSystemBand(window)) return false;
 
         // Ordinary maximized windows can cover rcMonitor by their *invisible* borders, or when
         // auto-hide makes rcWork equal rcMonitor. A framed window is not a fullscreen presentation.

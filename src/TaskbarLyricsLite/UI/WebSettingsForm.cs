@@ -13,14 +13,24 @@ internal sealed class WebSettingsForm : Form
     private readonly SettingsEditSession _session;
     private readonly Func<string?> _openLogs;
     private WebView2? _web;
-    private bool _ready, _initializing, _failed;
+    private CancellationTokenSource? _releaseRequest;
+    private PublishedRelease[] _releases = [];
+    private PublishedRelease? _offer;
+    private CancellationTokenSource? _manualCheck;
+    private readonly Func<CancellationToken, Task<PublishedRelease?>> _checkLatest;
+    internal event Action? ManualCheckStarted;
+    private bool _ready, _initializing, _presented, _failed;
+    private bool _confirmingClose;
+    internal bool ExitRequested { get; private set; }
     private bool? _lastMaximizedChrome;
     private bool _reportedChrome;
     private readonly System.Windows.Forms.Timer _startupTimeout = new() { Interval = 15000 };
     public event Action? RuntimeFailed;
 
-    public WebSettingsForm(SettingsEditSession session, Func<string?> openLogs)
+    public WebSettingsForm(SettingsEditSession session, Func<string?> openLogs,
+        Func<CancellationToken, Task<PublishedRelease?>>? checkLatest = null)
     {
+        _checkLatest = checkLatest ?? PublishedRelease.CheckAsync;
         _session = session;
         _openLogs = openLogs;
         Text = "任务栏歌词 Lite";
@@ -30,7 +40,7 @@ internal sealed class WebSettingsForm : Form
         ShowInTaskbar = true;
         BackColor = Color.FromArgb(17, 21, 27);
         Padding = Padding.Empty;
-        _startupTimeout.Tick += (_, _) => { _startupTimeout.Stop(); if (!_ready) Fail(new TimeoutException("设置界面未能加载")); };
+        _startupTimeout.Tick += (_, _) => { _startupTimeout.Stop(); if (!_presented) Fail(new TimeoutException("设置界面未能完成初始化")); };
         ClientSize = new Size(936, 790);
         MinimumSize = new Size(365, 330);
         try
@@ -45,6 +55,39 @@ internal sealed class WebSettingsForm : Form
     {
         try { return !string.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
         catch (Exception ex) { Log.Warn("WebView2 不可用: " + ex.Message); return false; }
+    }
+
+    internal void Present()
+    {
+        if (_presented)
+        {
+            TrayApp.PresentSettings(this);
+            return;
+        }
+        if (_initializing || IsDisposed || _failed) return;
+        _initializing = true;
+        _ = InitializePageAsync();
+    }
+
+    private async Task PresentFirstFrameAsync()
+    {
+        if (IsDisposed || _failed || _presented || !_startupTimeout.Enabled || _web?.CoreWebView2 is not { } core) return;
+        _startupTimeout.Stop();
+        try
+        {
+            // CapturePreviewAsync may never complete for a hidden WebView2 (WebView2Feedback #579).
+            // Capture the compositor viewport while the HWND is hidden so Windows can animate its first show.
+            await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", """{"format":"png","fromSurface":true}""")
+                .WaitAsync(TimeSpan.FromMilliseconds(750));
+            if (!IsDisposed && !_failed) Log.Info("[界面] 设置首帧已就绪，显示窗口");
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed && !_failed) Log.Warn("设置首帧预渲染失败，显示已加载的设置页: " + ex.Message);
+        }
+        if (IsDisposed || _failed || _presented) return;
+        _presented = true;
+        TrayApp.PresentSettings(this);
     }
 
     protected override CreateParams CreateParams
@@ -112,15 +155,14 @@ internal sealed class WebSettingsForm : Form
         ApplyNativeChrome(force: true);
     }
 
-    protected override async void OnShown(EventArgs e)
+    private async Task InitializePageAsync()
     {
-        base.OnShown(e);
-        FitToWorkingArea(initial: true);
-        if (_initializing || _web != null) return;
-        _initializing = true;
         _startupTimeout.Start();
         try
         {
+            // Create and size the HWND for WebView2 without making it visible.
+            _ = Handle;
+            FitToWorkingArea(initial: true);
             _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
             Controls.Add(_web);
             var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(AppPaths.DataDir, "settings-webview"));
@@ -201,15 +243,24 @@ internal sealed class WebSettingsForm : Form
             var type = root.GetProperty("type").GetString();
             if (type == "ready")
             {
+                if (_ready) return;
                 _ready = true;
-                _startupTimeout.Stop();
                 SendState("init", fonts: FontChoices());
+                if (_offer != null) ShowUpdate(_offer);
                 return;
             }
             if (!_ready) return;
 
             switch (type)
             {
+                case "settingsApplied":
+                    _ = PresentFirstFrameAsync();
+                    break;
+                case "license":
+                    var licenseKind = root.GetProperty("kind").GetString();
+                    if (licenseKind is "mit" or "thirdParty")
+                        Post(new { type = "license", kind = licenseKind, text = OpenSourceLicenses.Read(licenseKind == "thirdParty") });
+                    break;
                 case "preview":
                     var next = ReadSettings(root);
                     _session.Preview(next);
@@ -228,12 +279,38 @@ internal sealed class WebSettingsForm : Form
                     _session.Revert();
                     SendState(requestId: requestId);
                     break;
+                case "checkUpdates":
+                    _ = CheckUpdatesAsync();
+                    break;
+                case "downloadUpdate":
+                    if (_offer != null)
+                    {
+                        try { PublishedRelease.OpenPage(_offer); }
+                        catch { Post(new { type = "updateError", message = "无法启动浏览器，请检查默认浏览器设置" }); }
+                    }
+                    break;
+                case "loadReleases":
+                    _ = FetchReleasesAsync(root.TryGetProperty("refresh", out var refresh) && refresh.ValueKind == JsonValueKind.True);
+                    break;
+                case "cancelReleases":
+                    _releaseRequest?.Cancel();
+                    break;
+                case "openRelease":
+                    var tag = root.GetProperty("tag").GetString();
+                    var release = _releases.FirstOrDefault(r => r.Tag == tag);
+                    if (release == null && tag != "") return;
+                    try { PublishedRelease.OpenPage(release); }
+                    catch { Post(new { type = "releaseError", message = "无法启动浏览器，请检查默认浏览器设置" }); }
+                    break;
                 case "logs":
                     var logsError = _openLogs();
                     if (logsError != null) SendState(error: logsError);
                     break;
                 case "close":
                     BeginInvoke(Close);
+                    break;
+                case "closeDecision":
+                    if (_confirmingClose) ResolveClose(root.GetProperty("choice").GetString());
                     break;
                 case "minimize":
                     WindowState = FormWindowState.Minimized;
@@ -288,10 +365,79 @@ internal sealed class WebSettingsForm : Form
         SendMessage(Handle, 0x00A1, (IntPtr)hit, screenPoint);
     }
 
+    internal PublishedRelease? PendingUpdate => _presented ? null : _offer;
+
+    internal void ShowUpdate(PublishedRelease release)
+    {
+        _offer = release;
+        if (_ready)
+            Post(new { type = "updateAvailable", tag = release.Tag, date = release.Date,
+                current = PublishedRelease.Current, html = release.RenderHtml() });
+    }
+
+    private async Task CheckUpdatesAsync()
+    {
+        if (_manualCheck != null) return;
+        ManualCheckStarted?.Invoke();
+        using var request = new CancellationTokenSource();
+        _manualCheck = request;
+        try
+        {
+            var latest = await _checkLatest(request.Token);
+            if (request.IsCancellationRequested) return;
+            if (latest == null) Post(new { type = "updateResult", message = PublishedRelease.UpToDate });
+            else ShowUpdate(latest);
+        }
+        catch (Exception ex)
+        {
+            if (!request.IsCancellationRequested) Post(new { type = "updateResult", message = PublishedRelease.ErrorText(ex) });
+        }
+        finally { _manualCheck = null; }
+    }
+
+    private async Task FetchReleasesAsync(bool refresh)
+    {
+        _releaseRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        _releaseRequest = request;
+        try
+        {
+            var cache = ReleaseCache.Shared;
+            var old = cache.Cached;
+            if (old.Items.Length != 0) await SendHistoryAsync(old, request.Token);
+            var fresh = await cache.HistoryAsync(refresh).WaitAsync(request.Token);
+            if (old.Items.Length == 0 || fresh != old) await SendHistoryAsync(fresh, request.Token);
+        }
+        catch (Exception ex)
+        {
+            if (!request.IsCancellationRequested)
+                Post(new { type = "releaseError", message = PublishedRelease.ErrorText(ex) });
+        }
+        finally { if (_releaseRequest == request) _releaseRequest = null; }
+    }
+
+    private async Task SendHistoryAsync(ReleaseCache.Snapshot snapshot, CancellationToken token)
+    {
+        var items = snapshot.Items;
+        var entries = await Task.Run(() => items.Select(r =>
+            new { tag = r.Tag, date = r.Date, html = r.RenderHtml() }).ToArray(), token);
+        if (token.IsCancellationRequested) return;
+        _releases = items;
+        if (items.Length == 0 && snapshot.Error != null)
+            Post(new { type = "releaseError", message = snapshot.Error });
+        else
+            Post(new { type = "releases", entries, status = snapshot.Error != null
+                ? "暂时无法刷新，正在显示缓存" : items.FirstOrDefault()?.Status(PublishedRelease.Current) ?? "暂未找到正式版" });
+    }
+
+    private static readonly string[] RequiredSettings = JsonSerializer.SerializeToElement(new AppSettings(), SettingsEditSession.Json)
+        .EnumerateObject().Select(p => p.Name).ToArray();
+
     private static AppSettings ReadSettings(JsonElement root)
     {
         var settings = root.GetProperty("settings");
-        if (settings.ValueKind != JsonValueKind.Object || settings.EnumerateObject().Count() != 22)
+        if (settings.ValueKind != JsonValueKind.Object || settings.EnumerateObject().Count() != RequiredSettings.Length ||
+            RequiredSettings.Any(name => !settings.TryGetProperty(name, out _)))
             throw new InvalidOperationException("设置字段不完整");
         var value = settings.Deserialize<AppSettings>(SettingsEditSession.Json)
             ?? throw new InvalidOperationException("设置数据无效");
@@ -321,7 +467,7 @@ internal sealed class WebSettingsForm : Form
     private void SendState(string type = "state", string[]? fonts = null, string? error = null, long? requestId = null)
     {
         if (!_ready || IsDisposed) return;
-        var message = new { type, settings = _session.Draft, baseline = _session.Baseline,
+        var message = new { type, version = PublishedRelease.Current, settings = _session.Draft, baseline = _session.Baseline,
             maximized = WindowState == FormWindowState.Maximized, fonts, error, requestId };
         Post(message);
     }
@@ -363,6 +509,42 @@ internal sealed class WebSettingsForm : Form
             initial ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, work.Bottom - h), w, h);
     }
 
+    internal void RequestExit()
+    {
+        ExitRequested = true;
+        Close();
+    }
+
+    private void ResolveClose(string? choice)
+    {
+        if (choice == "cancel")
+        {
+            _confirmingClose = ExitRequested = false;
+            return;
+        }
+        try
+        {
+            if (choice == "save")
+            {
+                if (_session.Commit(_session.Draft) is { } error)
+                {
+                    Post(new { type = "closeError", error });
+                    return;
+                }
+            }
+            else if (choice == "discard") _session.Revert();
+            else return;
+        }
+        catch (Exception ex)
+        {
+            Post(new { type = "closeError", error = "处理设置失败，请重试。" + ex.Message });
+            return;
+        }
+        _confirmingClose = false;
+        // Do not tear down WebView2 during its WebMessageReceived callback.
+        BeginInvoke(Close);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (_session.Dirty && !_failed)
@@ -374,19 +556,12 @@ internal sealed class WebSettingsForm : Form
             }
             else
             {
-                var result = MessageBox.Show(this, "是否保存本次设置更改？\n选择“否”将恢复到修改前的设置。", Text,
-                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                if (result == DialogResult.Cancel) { e.Cancel = true; return; }
-                if (result == DialogResult.Yes)
-                {
-                    var error = _session.Commit(_session.Draft);
-                    if (error != null)
-                    {
-                        MessageBox.Show(this, error, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        e.Cancel = true; return;
-                    }
-                }
-                else _session.Revert();
+                e.Cancel = true;
+                _confirmingClose = true;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                Activate();
+                _web?.Focus();
+                Post(new { type = "confirmClose", exiting = ExitRequested });
             }
         }
         base.OnFormClosing(e);
@@ -435,6 +610,8 @@ internal sealed class WebSettingsForm : Form
         if (disposing)
         {
             _ready = false;
+            _manualCheck?.Cancel();
+            _releaseRequest?.Cancel();
             _startupTimeout.Dispose();
             if (_web != null)
             {
