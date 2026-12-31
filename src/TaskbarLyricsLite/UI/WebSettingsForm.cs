@@ -1,4 +1,3 @@
-using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -245,7 +244,7 @@ internal sealed class WebSettingsForm : Form
             {
                 if (_ready) return;
                 _ready = true;
-                SendState("init", fonts: FontChoices());
+                SendState("init", fonts: SettingsForm.FontChoices());
                 if (_offer != null) ShowUpdate(_offer);
                 return;
             }
@@ -441,25 +440,9 @@ internal sealed class WebSettingsForm : Form
             throw new InvalidOperationException("设置字段不完整");
         var value = settings.Deserialize<AppSettings>(SettingsEditSession.Json)
             ?? throw new InvalidOperationException("设置数据无效");
-        if (value.FontFamily is { Length: > 128 }) throw new InvalidOperationException("字体名称过长");
+        if (value.FontFamily is { Length: > 128 } || value.SecondaryFontFamily is { Length: > 128 })
+            throw new InvalidOperationException("字体名称过长");
         return value;
-    }
-
-    private static string[] FontChoices()
-    {
-        var common = new[] { "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", "SimHei", "SimSun", "KaiTi", "Segoe UI", "Arial" };
-        try
-        {
-            using var installed = new InstalledFontCollection();
-            // Keep familiar choices first, then installed family names; the current value is always preserved.
-            return common.Concat(installed.Families.Select(f => f.Name).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("无法枚举系统字体: " + ex.Message);
-            return common;
-        }
     }
 
     public void ExternalStateChanged(string? error = null) => SendState(error: error);

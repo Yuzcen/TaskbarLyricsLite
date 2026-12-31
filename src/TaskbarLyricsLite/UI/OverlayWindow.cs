@@ -29,6 +29,18 @@ public sealed class OverlayWindow : IDisposable
     private Rectangle _bounds;
     private float _scale = 1f;
     private Bitmap? _bitmap;
+    private Bitmap? _cover;
+
+    // 图像由覆盖层接管，仅在 UI 线程替换、绘制和释放。
+    internal void SetCover(Bitmap? cover)
+    {
+        if (_disposed) { cover?.Dispose(); return; }
+        if (ReferenceEquals(cover, _cover)) return;
+        _cover?.Dispose();
+        _cover = cover;
+        if (ShouldShow) RenderFrame();
+        UpdateTimer();
+    }
     private Graphics? _graphics;
     private readonly LayeredBitmap _dib = new();
     private readonly TaskbarSurface _surface;
@@ -414,7 +426,9 @@ public sealed class OverlayWindow : IDisposable
     private bool NeedsMarquee()
     {
         if (_style == null || _graphics == null || !_hasContent) return false;
-        return OverlayRenderer.HasOverflow(_graphics, _style, _bounds.Width, _curPrimary, _curSecondary);
+        return _bounds.Width > 0 && _bounds.Height > 0 &&
+            OverlayRenderer.Measure(_graphics, _bounds.Width, _bounds.Height, _style,
+                _curPrimary, _curSecondary, _cover != null).Overflow;
     }
 
     private void UpdateTimer()
@@ -487,6 +501,7 @@ public sealed class OverlayWindow : IDisposable
         {
             PrevPrimary = _prevPrimary,
             PrevSecondary = _prevSecondary,
+            Cover = _cover,
             CurPrimary = _curPrimary,
             CurSecondary = _curSecondary,
             PrevOpacity = prevOpacity,
@@ -563,6 +578,8 @@ public sealed class OverlayWindow : IDisposable
         _graphics?.Dispose();
         _bitmap?.Dispose();
         _style?.Dispose();
+        _cover?.Dispose();
+        _cover = null;
         _graphics = null;
         _bitmap = null;
         _style = null;

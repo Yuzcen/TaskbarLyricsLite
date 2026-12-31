@@ -35,6 +35,9 @@ try
     Check(!old.ShowLyrics && !old.ShowTitleCard && !old.Animate, "legacy bools");
     Check(old.Secondary == SecondaryMode.NextOnly, "legacy mode");
     Check(old.FontFamily == "Segoe UI" && old.PrimarySize == 16.5f && old.SecondarySize == 11f, "legacy font sizes");
+    Check(old.SecondaryFontFamily == "Segoe UI" && old.EffectiveCover, "legacy font copied, cover available on right");
+    old.FontFamily = "Arial";
+    Check(old.SecondaryFontFamily == "Segoe UI", "editing the main font does not change the migrated secondary font");
     Check(!old.PrimaryBold && old.SecondaryBold && !old.PrimaryItalic && !old.PrimaryUnderline &&
           !old.SecondaryItalic && !old.SecondaryUnderline, "legacy B/I/U defaults");
     Check(old.PrimaryColor == "#ABC123" && old.SecondaryColor == "#DDCCBB" && old.SecondaryOpacity == 35, "legacy color fields");
@@ -46,9 +49,18 @@ try
     old.SecondaryUnderline = false;
     old.AutoAvoid = false;
     Check(old.EffectiveAlignment == TaskbarLyricsLite.TextAlignment.Center, "avoidance disabled centers while retaining preference");
+    Check(!old.EffectiveCover && old.ShowCover, "center hides cover without erasing preference");
+    old.ManualAlignment = TaskbarLyricsLite.TextAlignment.Left;
+    old.HorizontalOffset = 32;
+    old.VerticalOffset = -2;
+    old.LineSpacing = -1.5f;
+    old.LetterSpacing = 2.5f;
     Check(SettingsStore.TrySave(old, out var error) && error is null, "save succeeds");
     Check(!File.ReadAllText(AppPaths.SettingsFile).Contains("IncludeOtherPlayers"), "legacy player opt-in is ignored");
     var newer = SettingsStore.Load();
+    Check(newer is { FontFamily: "Arial", SecondaryFontFamily: "Segoe UI", HorizontalOffset: 32, VerticalOffset: -2,
+        LineSpacing: -1.5f, LetterSpacing: 2.5f, EffectiveAlignment: TaskbarLyricsLite.TextAlignment.Left, EffectiveCover: true },
+        "independent font families, position, spacing and manual alignment survive reload");
     Check(newer.SettingsMotion == MotionMode.On && !newer.Animate, "independent settings motion saved");
     newer.SettingsMotion = (MotionMode)999;
     newer.Normalize();
@@ -67,11 +79,15 @@ try
     Check(!Directory.EnumerateFiles(AppPaths.ConfigDir, "*.tmp").Any(), "save temporary files cleaned");
     var invalid = new AppSettings
     {
+        HorizontalOffset = int.MaxValue, VerticalOffset = -300, LetterSpacing = float.NaN, LineSpacing = float.NegativeInfinity,
+        ManualAlignment = (TaskbarLyricsLite.TextAlignment)99, SecondaryFontFamily = " ",
         FontFamily = " ", PrimarySize = float.NaN, SecondarySize = float.PositiveInfinity,
         SecondaryColor = "wrong", SecondaryOpacity = -1, LyricOffsetMs = 9000,
         Alignment = (TaskbarLyricsLite.TextAlignment)99, Secondary = (SecondaryMode)99
     };
     invalid.Normalize();
+    Check(invalid is { HorizontalOffset: 600, VerticalOffset: -24, LineSpacing: 0, LetterSpacing: 0,
+        ManualAlignment: TaskbarLyricsLite.TextAlignment.Center, SecondaryFontFamily: "Microsoft YaHei UI" }, "invalid layout defaults");
     Check(invalid.FontFamily == "Microsoft YaHei UI" && invalid.PrimarySize == 10.5f && invalid.SecondarySize == 9, "non-finite normalized");
     Check(invalid.SecondaryColor == "#FFFFFF" && invalid.SecondaryOpacity == 10 && invalid.LyricOffsetMs == 5000, "bounds normalized");
     Check(invalid.Alignment == TaskbarLyricsLite.TextAlignment.Center && invalid.Secondary == SecondaryMode.TranslationThenNext, "invalid enum normalized");
@@ -123,7 +139,7 @@ try
             AppSettings? changed = null;
             form.SettingsChanged += s => changed = s;
             ToggleSwitch Switch(string name) => form.Controls.OfType<ToggleSwitch>().Single(c => c.AccessibleName == name);
-            Check(form.Controls.OfType<ToggleSwitch>().Count() == 13 &&
+            Check(form.Controls.OfType<ToggleSwitch>().Count() == 14 &&
                   !form.Controls.OfType<ToggleSwitch>().Any(c => c.AccessibleName == "同时识别其他播放器"),
                   "native settings omit the retired multi-player option");
             Check(Switch("自动检查版本更新").Checked, "automatic update default on");
@@ -139,12 +155,18 @@ try
             Check(changed is { PrimaryItalic: true, PrimaryUnderline: true, SecondaryBold: true, SecondaryItalic: true, SecondaryUnderline: true }, "all native B/I/U edits carried through");
             Switch("自动避让").Checked = true;
             Check(changed!.EffectiveAlignment == TaskbarLyricsLite.TextAlignment.Right, "fallback restores alignment");
+            Check(Switch("显示歌曲封面").Enabled && Switch("显示歌曲封面").Checked, "side alignment enables artwork");
+            form.Controls.OfType<ComboBox>().Single(c => c.AccessibleName == "副歌词字体").SelectedItem = "Arial";
+            form.Controls.OfType<NumericUpDown>().Single(c => c.AccessibleName == "垂直偏移（像素）").Value = -3;
+            Check(changed is { SecondaryFontFamily: "Arial", VerticalOffset: -3, LyricOffsetMs: 0 }, "fallback layout edited");
             Check(form.AutoScroll && form.AutoScrollMinSize.Height > form.ClientSize.Height, "native footer reachable by scrolling");
             var reset = form.Controls.OfType<Button>().Single(b => b.Text == "恢复默认");
             // Invoke OnClick without changing foreground window.
             typeof(Button).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
                 .Invoke(reset, new object[] { EventArgs.Empty });
             Check(changed is { ShowLyrics: true, PrimaryBold: true, PrimaryItalic: false, PrimaryUnderline: false, SecondaryBold: false, SecondaryItalic: false, SecondaryUnderline: false }, "fallback reset new font fields and old fields");
+            Check(!Switch("显示歌曲封面").Enabled && !Switch("显示歌曲封面").Checked && changed!.VerticalOffset == 0 &&
+                changed.SecondaryFontFamily == changed.FontFamily, "center hides cover and reset restores both fonts");
         }
         catch (Exception ex) { fallbackError = ex; }
     });

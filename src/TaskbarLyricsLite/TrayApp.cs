@@ -18,6 +18,7 @@ public sealed class TrayApp : ApplicationContext
     private AppSettings _committedSettings;
     private readonly OverlayWindow _overlay;
     private readonly SmtcWatcher _watcher = new();
+    private readonly TrackCover _cover;
     private readonly LyricsService _lyrics = new();
 
     private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 200 };
@@ -80,6 +81,7 @@ public sealed class TrayApp : ApplicationContext
         _committedSettings = _settings.Clone();
 
         _overlay = new OverlayWindow(_settings);
+        _cover = new TrackCover(_watcher.ReadCoverAsync, _overlay.SetCover);
         _overlay.ShowSettingsRequested += ShowSettings;
         _overlay.LayoutEnvironmentChanged += RequestLayoutRefresh;
         _layoutSignals = new TaskbarLayoutSignals(RequestLayoutRefresh,
@@ -336,6 +338,7 @@ public sealed class TrayApp : ApplicationContext
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _menu.Dispose();
+        _cover.Dispose();
         _overlay.Dispose();
         _settingsForm?.Dispose();
         Log.Info("退出");
@@ -407,15 +410,23 @@ public sealed class TrayApp : ApplicationContext
         next.Normalize();
         _settings = next.Clone();
         if (previous.ShowLyrics != _settings.ShowLyrics || previous.AutoAvoid != _settings.AutoAvoid ||
-            previous.EffectiveAlignment != _settings.EffectiveAlignment)
+            _settings.AutoAvoid && (previous.EffectiveAlignment == TextAlignment.Center) !=
+                (_settings.EffectiveAlignment == TextAlignment.Center))
         {
             _retryIncomplete = false;
             _layoutGeneration++;
-            _layout = new();
-            ApplyLayoutToOverlay();
+            // 切换对齐时先沿用已经验证的空档，避免重测前出现空帧。
+            if (!_settings.ShowLyrics || !_settings.AutoAvoid || !previous.AutoAvoid)
+            {
+                _layout = _settings.ShowLyrics && !_settings.AutoAvoid
+                    ? TaskbarLayout.Detect(_layout, _settings.EffectiveAlignment == TextAlignment.Center, false)
+                    : new();
+                ApplyLayoutToOverlay();
+            }
             RequestLayoutRefresh();
         }
         _overlay.ApplySettings(_settings);
+        RefreshCover();
 
         UpdateMenuChecks();
 
@@ -497,6 +508,7 @@ public sealed class TrayApp : ApplicationContext
         _snapshot = snap;
 
         var key = snap.TrackKey;
+        RefreshCover(key);
         if (!_hasTrack || key != _trackKey)
         {
             StartTrack(snap);
@@ -567,7 +579,7 @@ public sealed class TrayApp : ApplicationContext
             }
             var previous = _layout;
             var center = _settings.EffectiveAlignment == TextAlignment.Center;
-            // 固定居中只读取 Win32 几何信息，即使先前的 UIA 调用未返回也能切换。
+            // 关闭避让时只读取 Win32 几何信息，即使先前的 UIA 调用未返回也能切换。
             var layout = _settings.AutoAvoid
                 ? await _probe.MeasureAsync(() => TaskbarLayout.Detect(previous, center, true))
                 : TaskbarLayout.Detect(previous, center, false);
@@ -619,6 +631,13 @@ public sealed class TrayApp : ApplicationContext
     private void ApplyLayoutToOverlay() => _overlay.SetLayout(_layout);
 
     // ---------------------------------------------------------------- 曲目与歌词
+
+    private void RefreshCover(string? key = null)
+    {
+        if (_demoMode) return;
+        key ??= _hasTrack ? _trackKey : null;
+        _ = _cover.UpdateAsync(_settings.ShowLyrics && _settings.EffectiveCover ? key : null, Environment.TickCount64);
+    }
 
     private void StartTrack(PlaybackSnapshot snap)
     {
@@ -723,6 +742,7 @@ public sealed class TrayApp : ApplicationContext
         _loadGeneration++;
         _hasTrack = false;
         _trackKey = "";
+        RefreshCover();
         _query = null;
         _doc = null;
         _displayLines = new List<LyricLine>();

@@ -48,6 +48,30 @@ public sealed class SmtcWatcher
     internal long MatchedDurationMs { get; set; }
     internal long CurrentPosition => _clock.At(Environment.TickCount64);
 
+    internal async Task<byte[]?> ReadCoverAsync(string key, CancellationToken token)
+    {
+        var session = _currentSession;
+        if (session == null || key != _lastTrackKey) return null;
+        var props = await session.TryGetMediaPropertiesAsync().AsTask(token);
+        if (props?.Thumbnail == null || TrackIdentity(props).Key != key) return null;
+        using var input = await props.Thumbnail.OpenReadAsync().AsTask(token);
+        if (input.Size is 0 or > TrackCover.MaxBytes) return null;
+        var data = new byte[(int)input.Size];
+        using var stream = input.AsStreamForRead();
+        await stream.ReadExactlyAsync(data, token).ConfigureAwait(false);
+        return data;
+    }
+
+    private static (string Title, string Artist, string Album, string Key) TrackIdentity(
+        GlobalSystemMediaTransportControlsSessionMediaProperties props)
+    {
+        var title = (props.Title ?? "").Trim();
+        var artist = (props.Artist ?? "").Trim();
+        if (artist.Length == 0) artist = (props.AlbumArtist ?? "").Trim();
+        var album = (props.AlbumTitle ?? "").Trim();
+        return (title, artist, album, $"{title}\u001f{artist}\u001f{album}");
+    }
+
     private async Task<GlobalSystemMediaTransportControlsSessionManager?> GetManagerAsync()
     {
         if (_manager != null) return _manager;
@@ -172,10 +196,7 @@ public sealed class SmtcWatcher
 
         if (props == null) return new PlaybackSnapshot();
 
-        var title = (props.Title ?? "").Trim();
-        var artist = (props.Artist ?? "").Trim();
-        if (artist.Length == 0) artist = (props.AlbumArtist ?? "").Trim();
-        var album = (props.AlbumTitle ?? "").Trim();
+        var (title, artist, album, trackKey) = TrackIdentity(props);
         if (title.Length == 0 && artist.Length == 0) return new PlaybackSnapshot();
 
         double rate = 1;
@@ -248,7 +269,6 @@ public sealed class SmtcWatcher
             // 忽略
         }
 
-        var trackKey = $"{title}\u001f{artist}\u001f{album}";
         if (trackKey != _lastTrackKey)
         {
             var queue = await Task.Run(() => NetEaseProgress.ReadQueue(title, artist, album));

@@ -26,6 +26,13 @@ edit.PrimaryItalic = true;
 edit.PrimaryUnderline = true;
 edit.SecondaryBold = true;
 edit.FontFamily = "Arial";
+edit.SecondaryFontFamily = "Segoe UI";
+edit.LineSpacing = 3;
+edit.LetterSpacing = 1.5f;
+edit.HorizontalOffset = 18;
+edit.VerticalOffset = -2;
+edit.ManualAlignment = TextAlignment.Left;
+edit.ShowCover = false;
 edit.PrimarySize = 18;
 edit.AutoStart = false;
 edit.AutoCheckUpdates = false;
@@ -43,12 +50,17 @@ fail = false;
 Check(session.Commit(edit) == null && !session.Dirty && !session.Baseline.AutoStart, "successful commit advances baseline");
 var saved = SettingsStore.Load();
 Check(!saved.AutoCheckUpdates, "explicit update opt-out persisted");
+Check(saved is { SecondaryFontFamily: "Segoe UI", HorizontalOffset: 18, VerticalOffset: -2, LineSpacing: 3,
+    LetterSpacing: 1.5f, ShowCover: false, EffectiveAlignment: TextAlignment.Left }, "saved independent layout and spacing");
 Check(saved.PrimaryItalic && saved.PrimaryUnderline && saved.SecondaryBold && saved.PrimarySize == 18 && saved.FontFamily == "Arial",
     "commit persisted new styles");
 session.Reset();
+Check(live is { VerticalOffset: 0, HorizontalOffset: 0, LetterSpacing: 0, LineSpacing: 0, EffectiveCover: false,
+    ShowCover: true, ManualAlignment: TextAlignment.Center }, "layout reset");
 Check(live.AutoCheckUpdates, "reset enables update checks");
 Check(session.Dirty && !live.PrimaryItalic && !live.AutoStart, "reset restores default styles and retains startup value");
 session.Revert();
+Check(SettingsEditSession.Same(live, saved), "revert restores both fonts, offsets, spacing and cover");
 Check(!session.Dirty && live.PrimaryItalic && live.PrimarySize == 18, "revert restores exact baseline");
 edit = session.Draft.Clone(); edit.PrimarySize = 22; edit.ShowLyrics = false;
 session.Preview(edit);
@@ -68,8 +80,8 @@ var normalized = session.Draft.Clone(); normalized.PrimarySize = 100; normalized
 session.Preview(normalized);
 Check(live.PrimarySize == 30 && live.SecondaryOpacity == 10, "native normalization clamps invalid values");
 session.Revert();
-Check(live.Alignment == TextAlignment.Right && !live.AutoAvoid && live.EffectiveAlignment == TextAlignment.Center,
-    "disabled avoidance retains original stored alignment");
+Check(live.Alignment == TextAlignment.Right && !live.AutoAvoid && live.EffectiveAlignment == TextAlignment.Left,
+    "disabled avoidance uses separate manual alignment");
 // A captioned maximized window has a hidden resize frame outside its monitor work area.
 foreach (var dpi in new[] { 96, 120, 144, 168, 192 })
 {
