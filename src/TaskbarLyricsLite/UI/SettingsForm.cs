@@ -303,10 +303,10 @@ public sealed class SettingsForm : Form
         var projectLicense = MakeButton("查看", false);
         var thirdPartyLicense = MakeButton("查看", false);
         projectLicense.Size = thirdPartyLicense.Size = new Size(108, 30);
-        projectLicense.Click += (_, _) => ShowLicense("MIT 许可证", thirdParty: false);
+        projectLicense.Click += (_, _) => ShowLicense("GPLv3 许可证", thirdParty: false);
         thirdPartyLicense.Click += (_, _) => ShowLicense("第三方许可证", thirdParty: true);
         Controls.AddRange(new Control[] { projectLicense, thirdPartyLicense });
-        y = AddRow("MIT 许可证", projectLicense, y);
+        y = AddRow("GPLv3 许可证", projectLicense, y);
         y = AddRow("第三方许可证", thirdPartyLicense, y + 6);
 
         var footerY = y + 12;

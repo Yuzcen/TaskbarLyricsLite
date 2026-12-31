@@ -142,8 +142,10 @@ jobs:
 
           - 下载 TaskbarLyricsLite.exe，双击运行。若提示缺少 .NET，请前往微软官网选择 .NET Desktop Runtime 10 x64，安装后重新启动程序。
           - 目标 Windows API 版本为 19041；推荐仍受支持的 Windows 11 或兼容的 Windows 10 LTSC。
-          - 项目许可证和第三方声明可在「设置 → 开源许可」中查看。
+          - 本项目采用 GPL-3.0-only。项目许可证和第三方声明可在「设置 → 开源许可」中查看。
           '@
+          $sourceUrl = 'https://github.com/{0}/archive/refs/tags/{1}.zip' -f $env:GH_REPO, $tag
+          $notes += "`n`n" + ('- [下载对应版本的项目源码和构建脚本]({0})。' -f $sourceUrl)
           $notes += "`n`n" + ('- 可执行程序的 SHA-256 为 `{0}`。' -f $actual)
           $notesFile = Join-Path $env:RUNNER_TEMP 'TaskbarLyricsLite-release-notes.md'
           Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8

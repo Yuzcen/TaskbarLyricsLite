@@ -159,12 +159,11 @@ $sections = [Collections.Generic.List[string]]::new()
 $sections.Add(@"
 TaskbarLyricsLite - bundled third-party software notices
 
-The TaskbarLyricsLite source code is licensed separately under its own MIT LICENSE.
-The following third-party components are included in the Windows x64 program.
-Their original copyrights and license/redistribution conditions remain applicable; the project MIT
-license does not relicense these components. Use and redistribution of them are subject to the
-respective terms below. The system-installed Microsoft Edge WebView2 browser runtime itself is not
-bundled; the WebView2 SDK assemblies and loader are bundled.
+The TaskbarLyricsLite project is licensed separately under GPL-3.0-only. See LICENSE.
+The Windows x64 program includes the third-party components listed below. Each component
+retains its own copyright and license terms, including conditions for redistribution.
+The program bundles the WebView2 SDK assemblies and loader. The Microsoft Edge WebView2
+browser runtime is installed separately.
 
 Exact versions read from the published .NET bundle:
 $runtimeInfo

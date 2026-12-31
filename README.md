@@ -3,7 +3,7 @@
 **把正在播放的歌词，安静地放进 Windows 任务栏的空档里。**
 
 [![最新版本](https://img.shields.io/github/v/release/Yuzcen/TaskbarLyricsLite?label=release)](https://github.com/Yuzcen/TaskbarLyricsLite/releases)
-[![许可证](https://img.shields.io/github/license/Yuzcen/TaskbarLyricsLite)](LICENSE)
+[![GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 ![平台](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
 
 ![任务栏歌词效果](docs/taskbar.png)
@@ -58,7 +58,7 @@ Windows x64 单文件版需要微软 [.NET 10 桌面运行时（x64）](https://
 | 文字与外观 | 主副歌词各自的字体、字号、粗体 / 斜体 / 下划线和颜色，次行透明度、行距、字距 |
 | 同步与行为 | 歌词偏移（毫秒，用来微调固定的提前或延迟）、全屏时自动隐藏、开机自启 |
 | 版本与更新 | 自动检查版本更新、检查更新、更新日志 |
-| 开源许可 | 离线查看 MIT 许可证和第三方许可证 |
+| 开源许可 | 离线查看 GPLv3 许可证和第三方许可证 |
 
 位置偏移按逻辑像素计算，随屏幕 DPI 缩放，移动到可用区域边缘后自动限位。「位置归零」只清除水平和垂直偏移，不影响歌词同步的毫秒设置。行距和字距为 0 时使用字体原始间距。升级时，旧设置里的共用字体会分别用于主副歌词。
 
@@ -219,6 +219,8 @@ tools/
 
 ## 许可
 
-本项目独立实现的代码与文档采用 [MIT](LICENSE) 许可证。
+本项目的代码和文档采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。已发布的 v1.0.3 及更早版本仍适用原有许可。仓库保留了 [v1.0.3 的 MIT 许可声明](licenses/TaskbarLyricsLite-MIT.txt)。
+
+新版发布说明将提供与 EXE 对应的源码下载链接，包含构建脚本。
 
 程序中的 .NET 启动器、Windows SDK、WebView2 SDK、Markdig、UI Automation Interop 等第三方组件仍适用各自的版权、许可与使用及再分发条件。项目许可证与 [第三方声明](THIRD-PARTY-NOTICES.txt) 内嵌在 EXE 中，可在「设置 → 开源许可」中离线查看。CI 会按 EXE 的实际依赖核对内嵌的第三方声明源文件。

@@ -340,10 +340,16 @@ internal static class Program
 
     private static void CheckSettings()
     {
-        Check(OpenSourceLicenses.Read(thirdParty: false).StartsWith("MIT License", StringComparison.Ordinal),
-            "project MIT text is embedded");
-        Check(OpenSourceLicenses.Read(thirdParty: true).Contains("Microsoft.Web.WebView2", StringComparison.Ordinal),
-            "third-party license notices are embedded");
+        var projectLicense = OpenSourceLicenses.Read(thirdParty: false);
+        Check(projectLicense.Contains("GNU GENERAL PUBLIC LICENSE", StringComparison.Ordinal) &&
+            projectLicense.Contains("Version 3, 29 June 2007", StringComparison.Ordinal) &&
+            projectLicense.Contains("GPL-3.0-only", StringComparison.Ordinal), "project GPLv3 text is embedded");
+        Check(projectLicense.Contains("v1.0.3 及以前版本的 MIT 声明", StringComparison.Ordinal) &&
+            projectLicense.Contains("MIT License", StringComparison.Ordinal), "historical MIT license notice is preserved");
+        var thirdParty = OpenSourceLicenses.Read(thirdParty: true);
+        Check(thirdParty.Contains("Microsoft.Web.WebView2", StringComparison.Ordinal) &&
+            thirdParty.Contains("Microsoft.Windows.SDK.NET.Ref", StringComparison.Ordinal) &&
+            thirdParty.Contains("GPL-3.0-only", StringComparison.Ordinal), "third-party notices retain both SDKs and identify the current project license");
         // Use the production settings-store JSON options without touching the real profile.
         var options = (JsonSerializerOptions)typeof(SettingsStore).GetField("JsonOptions",
             BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -651,7 +657,7 @@ internal static class Program
                 await Capture("open-source-licenses");
                 foreach (var (kind, title, thirdParty) in new[]
                 {
-                    ("mit", "MIT 许可证", false),
+                    ("project", "GPLv3 许可证", false),
                     ("thirdParty", "第三方许可证", true),
                 })
                 {
@@ -661,11 +667,11 @@ internal static class Program
                     var shownTitle = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-title').textContent"));
                     var shownText = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-text').textContent"));
                     Check(shownTitle == title && shownText == OpenSourceLicenses.Read(thirdParty), $"{title} shows the complete embedded text");
+                    Check(await view.ExecuteScriptAsync("el('license-text').scrollHeight>el('license-text').clientHeight") == "true",
+                        $"{title} can scroll through the full text");
+                    await Capture(thirdParty ? "third-party-licenses" : "project-license");
                     if (thirdParty)
                     {
-                        Check(await view.ExecuteScriptAsync("el('license-text').scrollHeight>el('license-text').clientHeight") == "true",
-                            "long third-party notices are scrollable");
-                        await Capture("third-party-licenses");
                         await view.ExecuteScriptAsync("el('license-dialog').dispatchEvent(new Event('cancel',{cancelable:true}))");
                     }
                     else await view.ExecuteScriptAsync("el('license-close').click()");
@@ -1424,6 +1430,32 @@ internal static class Program
         finally { DestroyWindow(bar); }
     }
 
+    private static void CheckNativeLicenses()
+    {
+        using var form = new SettingsForm(new AppSettings());
+        form.Show();
+        var buttons = form.Controls.OfType<Button>().Where(b => b.Text == "查看").OrderBy(b => b.Top).ToArray();
+        Check(buttons.Length == 2, "native settings expose both license dialogs");
+        foreach (var (index, title) in new[] { (0, "GPLv3 许可证"), (1, "第三方许可证") })
+        {
+            string? caption = null, body = null;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Modal && f.Owner == form);
+                if (dialog == null) return;
+                timer.Stop();
+                caption = dialog.Text;
+                body = dialog.Controls.OfType<RichTextBox>().FirstOrDefault(t => t.ReadOnly)?.Text;
+                dialog.Close();
+            };
+            timer.Start();
+            buttons[index].PerformClick();
+            Check(caption == title && body?.ReplaceLineEndings() == OpenSourceLicenses.Read(index == 1).ReplaceLineEndings(),
+                $"native {title} shows complete read-only text");
+        }
+    }
+
     private static void CheckNative()
     {
         // Read real taskbar geometry only, never manipulate settings, windows, or media on the user's desktop.
@@ -1456,6 +1488,7 @@ internal static class Program
             try
             {
                 Check(SetThreadDesktop(desk), "isolated desktop thread");
+                CheckNativeLicenses();
                 using (var settings = new Form { ShowInTaskbar = false })
                 {
                     TrayApp.PresentSettings(settings);
