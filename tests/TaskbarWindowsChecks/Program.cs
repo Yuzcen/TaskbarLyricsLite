@@ -35,7 +35,14 @@ internal static class Program
             Console.WriteLine(latest?.Tag ?? PublishedRelease.UpToDate);
             return 0;
         }
+        if (args is ["--live-smtc", var profile])
+        {
+            AppPaths.ConfigureIsolation(profile);
+            CheckLiveMediaAsync().GetAwaiter().GetResult();
+            return 0;
+        }
         CheckProbeAsync().GetAwaiter().GetResult();
+        CheckCoversAsync().GetAwaiter().GetResult();
         CheckPlayback();
         CheckReleaseCacheAsync().GetAwaiter().GetResult();
         CheckReleases();
@@ -44,6 +51,55 @@ internal static class Program
         if (args.Contains("--isolated-desktop")) { CheckTaskbarSurface(); CheckNative(); }
         Console.WriteLine($"PASS: {_checks} Windows settings, renderer{(args.Contains("--isolated-desktop") ? ", taskbar and native popup" : "")} checks.");
         return 0;
+    }
+
+    private static async Task CheckLiveMediaAsync()
+    {
+        var watcher = new SmtcWatcher();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var snap = await watcher.PollAsync(false).WaitAsync(timeout.Token);
+        Console.WriteLine($"SMTC session={snap.HasSession} waiting={snap.WaitingForPlayer} playing={snap.Playing} " +
+            $"hasTitle={snap.Title.Length > 0} hasDuration={snap.DurationMs > 0} source={snap.ProgressSource}");
+        if (!snap.HasSession) return;
+        Bitmap? result = null;
+        using var cover = new TrackCover(watcher.ReadCoverAsync, img => result = img);
+        await cover.UpdateAsync(snap.TrackKey, 0);
+        Console.WriteLine($"SMTC cover={result?.Size.ToString() ?? "none"}");
+        result?.Dispose();
+    }
+
+    private static async Task CheckCoversAsync()
+    {
+        using var tile = new Bitmap(80, 45);
+        using (var g = Graphics.FromImage(tile)) g.Clear(Color.MediumPurple);
+        using var stream = new MemoryStream();
+        tile.Save(stream, ImageFormat.Png);
+        var image = stream.ToArray();
+        var oldRead = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reads = 0;
+        Bitmap? shown = null;
+        using var cover = new TrackCover((id, ct) =>
+        {
+            reads++;
+            return id == "old" ? oldRead.Task : Task.FromResult<byte[]?>(id == "new" ? image : null);
+        }, next => { shown?.Dispose(); shown = next; });
+        await cover.UpdateAsync(null, 0);
+        Check(reads == 0 && shown == null, "hidden or waiting lyrics do not request artwork");
+        var old = cover.UpdateAsync("old", 1);
+        await cover.UpdateAsync("new", 2);
+        Check(shown is { Width: 96, Height: 96 }, "current album image decoded and cropped");
+        var current = shown;
+        oldRead.SetResult(image);
+        await old;
+        await cover.UpdateAsync("new", 3);
+        Check(ReferenceEquals(shown, current) && reads == 2, "late response ignored and no per-poll reload");
+        await cover.UpdateAsync("missing", 4);
+        Check(shown == null, "missing artwork clears old image immediately");
+        for (var i = 1; i <= 20; i++) await cover.UpdateAsync("missing", i * 10000);
+        Check(reads == 6, "limited retries for a delayed or missing thumbnail");
+        await cover.UpdateAsync("new", 300000);
+        await cover.UpdateAsync(null, 300001);
+        Check(shown == null, "waiting for player clears artwork");
     }
 
     private static void CheckPlayback()
@@ -284,10 +340,16 @@ internal static class Program
 
     private static void CheckSettings()
     {
-        Check(OpenSourceLicenses.Read(thirdParty: false).StartsWith("MIT License", StringComparison.Ordinal),
-            "project MIT text is embedded");
-        Check(OpenSourceLicenses.Read(thirdParty: true).Contains("Microsoft.Web.WebView2", StringComparison.Ordinal),
-            "third-party license notices are embedded");
+        var projectLicense = OpenSourceLicenses.Read(thirdParty: false);
+        Check(projectLicense.Contains("GNU GENERAL PUBLIC LICENSE", StringComparison.Ordinal) &&
+            projectLicense.Contains("Version 3, 29 June 2007", StringComparison.Ordinal) &&
+            projectLicense.Contains("GPL-3.0-only", StringComparison.Ordinal), "project GPLv3 text is embedded");
+        Check(projectLicense.Contains("v1.0.3 及以前版本的 MIT 声明", StringComparison.Ordinal) &&
+            projectLicense.Contains("MIT License", StringComparison.Ordinal), "historical MIT license notice is preserved");
+        var thirdParty = OpenSourceLicenses.Read(thirdParty: true);
+        Check(thirdParty.Contains("Microsoft.Web.WebView2", StringComparison.Ordinal) &&
+            thirdParty.Contains("Microsoft.Windows.SDK.NET.Ref", StringComparison.Ordinal) &&
+            thirdParty.Contains("GPL-3.0-only", StringComparison.Ordinal), "third-party notices retain both SDKs and identify the current project license");
         // Use the production settings-store JSON options without touching the real profile.
         var options = (JsonSerializerOptions)typeof(SettingsStore).GetField("JsonOptions",
             BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -305,7 +367,7 @@ internal static class Program
         var align = (ComboBox)typeof(SettingsForm).GetField("_cmbAlign", Hidden)!.GetValue(form)!;
         AppSettings? changed = null;
         form.SettingsChanged += s => changed = s;
-        Check(!toggle.Checked && !align.Enabled && align.SelectedIndex == 1, "disabled toggle synchronized with fixed center UI");
+        Check(!toggle.Checked && align.Enabled && align.SelectedIndex == 1, "first manual alignment defaults to center");
         toggle.Checked = true;
         Check(changed is { AutoAvoid: true, Alignment: TextAlignment.Right } &&
             align.Enabled && align.SelectedIndex == 2, "enabling avoidance restores previous selection");
@@ -313,7 +375,10 @@ internal static class Program
         Check(changed is { AutoAvoid: true, Alignment: TextAlignment.Left }, "manual alignment selection propagated");
         toggle.Checked = false;
         Check(changed is { AutoAvoid: false, Alignment: TextAlignment.Left, EffectiveAlignment: TextAlignment.Center } &&
-            !align.Enabled && align.SelectedIndex == 1, "disabling avoidance immediately fixes center and keeps manual choice");
+            align.Enabled && align.SelectedIndex == 1, "disabling avoidance defaults to center without losing previous selection");
+        align.SelectedIndex = 2;
+        Check(changed is { Alignment: TextAlignment.Left, ManualAlignment: TextAlignment.Right, EffectiveCover: true },
+            "manual alignment and cover independent of automatic alignment");
         toggle.Checked = true;
         Check(changed is { AutoAvoid: true, Alignment: TextAlignment.Left } && align.SelectedIndex == 0,
             "saved left alignment restored after toggle round-trip");
@@ -335,6 +400,7 @@ internal static class Program
 
     private static void CheckRenderer()
     {
+        CheckLyricLayout();
         using (var style = OverlayStyle.Create(new AppSettings(), 1.25f))
         {
             Rectangle Render(string title)
@@ -375,6 +441,73 @@ internal static class Program
                         $"graphics DPI cannot double-scale font at {dpi} DPI / surface {surfaceDpi} DPI");
                 baseline = ink;
             }
+        }
+    }
+
+    private static void CheckLyricLayout()
+    {
+        using var tile = new Bitmap(96, 96);
+        using (var graphics = Graphics.FromImage(tile)) graphics.Clear(Color.Red);
+        var longLine = string.Concat(Enumerable.Repeat("Long line · 测试 e\u0301 🎧 ", 5));
+        foreach (var scale in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f })
+        foreach (var alignment in Enum.GetValues<TextAlignment>())
+        {
+            var cfg = new AppSettings { Alignment = alignment, FontFamily = "Arial", SecondaryFontFamily = "Segoe UI",
+                LineSpacing = 2, LetterSpacing = 1, HorizontalOffset = 8, VerticalOffset = 2 };
+            using var style = OverlayStyle.Create(cfg, scale);
+            Check(style.PrimaryFont.Name == "Arial" && style.SecondaryFont.Name == "Segoe UI", "independent font families rendered");
+            using var bitmap = new Bitmap((int)(220 * scale), (int)(48 * scale), PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bitmap);
+            var bar = new RectangleF(0, 0, bitmap.Width, bitmap.Height);
+            var layout = OverlayRenderer.Measure(g, bar.Width, bar.Height, style, longLine, "Test", true);
+            var noCover = OverlayRenderer.Measure(g, bar.Width, bar.Height, style, longLine, "Test", false);
+            Check(layout.Overflow && noCover.Overflow && noCover.Cover.IsEmpty && bar.Contains(layout.Text),
+                "long lyrics scroll inside the available area");
+            Check(Math.Abs(layout.SecondTop - style.PrimaryFont.GetHeight(96f) - 2 * scale) < .01f, "scaled line spacing");
+            Check(layout.Primary.Width > OverlayRenderer.MeasureWidth(g, longLine, style.PrimaryFont), "tracked glyphs include spacing");
+            if (alignment == TextAlignment.Center)
+                Check(layout.Cover.IsEmpty && layout.Text == noCover.Text, "center reserves no artwork width");
+            else
+                Check(bar.Contains(layout.Cover) && !layout.Cover.IntersectsWith(layout.Text) &&
+                    Math.Abs(noCover.Text.Width - layout.Text.Width - 44 * scale) < .1f &&
+                    (alignment == TextAlignment.Left ? layout.Cover.Right < layout.Text.Left : layout.Cover.Left > layout.Text.Right),
+                    "artwork and gutter on the outer edge, image width released when absent");
+            var frame = new OverlayFrame { CurPrimary = longLine, CurSecondary = "Test", CurOpacity = 1, Cover = tile };
+            OverlayRenderer.Draw(g, bar.Width, bar.Height, style, frame);
+            using (var before = (Bitmap)bitmap.Clone())
+            {
+                frame.CurAgeSec = 3;
+                g.Clear(Color.Transparent);
+                OverlayRenderer.Draw(g, bar.Width, bar.Height, style, frame);
+                int changed = 0, red = 0;
+                for (var y = 0; y < bitmap.Height; y++)
+                for (var x = 0; x < bitmap.Width; x++)
+                {
+                    var pixel = bitmap.GetPixel(x, y);
+                    if (pixel.R > 230 && pixel.G < 10) red++;
+                    if (pixel != before.GetPixel(x, y)) changed++;
+                }
+                Check(changed > 25 && (cfg.EffectiveCover ? red > 100 : red == 0), "actual scrolling and artwork pixels");
+            }
+            var shifted = OverlayRenderer.Measure(g, bar.Width, bar.Height, style, "Test", "A", true);
+            var reset = cfg.Clone();
+            reset.HorizontalOffset = reset.VerticalOffset = 0;
+            using var unshifted = OverlayStyle.Create(reset, scale);
+            var origin = OverlayRenderer.Measure(g, bar.Width, bar.Height, unshifted, "Test", "A", true);
+            bool Translated(RectangleF from, RectangleF to) =>
+                Math.Abs(to.X - from.X - 8 * scale) < .01f && Math.Abs(to.Y - from.Y - 2 * scale) < .01f;
+            Check(Translated(origin.Text, shifted.Text) && (!cfg.EffectiveCover || Translated(origin.Cover, shifted.Cover)),
+                "offset applied to text and cover once at each DPI");
+            cfg.PrimarySize = 30;
+            cfg.SecondarySize = 26;
+            cfg.HorizontalOffset = alignment == TextAlignment.Left ? 600 : -600;
+            cfg.VerticalOffset = -24;
+            using var large = OverlayStyle.Create(cfg, scale);
+            var tight = OverlayRenderer.Measure(g, 85 * scale, 24 * scale, large, "A", "B", true);
+            Check(tight.Cover.IsEmpty && tight.Fit < 1 && tight.Text.Left >= 0 && tight.Text.Top >= 0 &&
+                tight.Text.Right <= 85 * scale + .01 && tight.Text.Bottom <= 24 * scale + .01, "narrow bar keeps oversized type inside");
+            var single = OverlayRenderer.Measure(g, bar.Width, bar.Height, style, "A", "", false);
+            Check(Math.Abs(single.Text.Height - style.PrimaryFont.GetHeight(96f)) < .01f, "single line ignores secondary font and gap");
         }
     }
 
@@ -458,6 +591,49 @@ internal static class Program
                 await WaitFor("el('tab-sync').hasAttribute('aria-current') && el('content').scrollTop>=el('content').scrollHeight-el('content').clientHeight-2");
                 await view.ExecuteScriptAsync("el('tab-display').click()");
                 await WaitFor("el('tab-display').hasAttribute('aria-current') && el('content').scrollTop===0");
+                await Capture("centered-layout");
+                Check(await view.ExecuteScriptAsync("""
+                    el('ShowCover').disabled && el('ShowCover').getAttribute('aria-checked')==='false' &&
+                    document.querySelector('#slot0 .sample-cover').hidden
+                    """) == "true", "centered preview cannot show artwork");
+                await view.ExecuteScriptAsync("""
+                    window.alignSide=side=>document.querySelector('[data-align='+side+']').click();
+                    window.setLayoutValue=(id,value)=>{el(id).value=value;el(id).dispatchEvent(new Event('input',{bubbles:true}))};
+                    alignSide('Right');el('AutoAvoid').click()
+                    """);
+                await WaitFor("document.querySelector('[data-align=Center]').getAttribute('aria-pressed')==='true' && el('ShowCover').disabled");
+                await view.ExecuteScriptAsync("""
+                    alignSide('Left');setLayoutValue('HorizontalOffset',23);setLayoutValue('VerticalOffset',-2);
+                    setLayoutValue('FontFamily','Arial');setLayoutValue('SecondaryFontFamily','Segoe UI');
+                    setLayoutValue('LineSpacing',-1.5);setLayoutValue('LetterSpacing',1.5);
+                    """);
+                await WaitFor("""
+                    !el('ShowCover').disabled && !document.querySelector('#slot0 .sample-cover').hidden &&
+                    getComputedStyle(el('font-sample-primary')).fontFamily.includes('Arial') &&
+                    getComputedStyle(el('font-sample-secondary')).fontFamily.includes('Segoe UI') &&
+                    getComputedStyle(el('font-sample-secondary')).marginTop==='-1.5px' &&
+                    getComputedStyle(document.querySelector('#slot0 .line')).letterSpacing==='1.5px'
+                    """);
+                await Capture("manual-left-cover");
+                Check(session.Draft is { FontFamily: "Arial", SecondaryFontFamily: "Segoe UI", LineSpacing: -1.5f,
+                    LetterSpacing: 1.5f, HorizontalOffset: 23, VerticalOffset: -2, LyricOffsetMs: 0, EffectiveCover: true,
+                    ManualAlignment: TextAlignment.Left, Alignment: TextAlignment.Right, AutoAvoid: false },
+                    "settings bridge previews manual position and typography");
+                await view.ExecuteScriptAsync("el('reset-position').click();el('AutoAvoid').click();el('tab-type').click()");
+                await WaitFor("""
+                    el('tab-type').hasAttribute('aria-current') && el('reset-position').disabled &&
+                    el('HorizontalOffset').value==='0' && el('VerticalOffset').value==='0' &&
+                    document.querySelector('[data-align=Right]').getAttribute('aria-pressed')==='true'
+                    """);
+                await Capture("independent-fonts");
+                await view.ExecuteScriptAsync("el('ShowCover').click();alignSide('Center');alignSide('Right')");
+                await WaitFor("!el('ShowCover').disabled && document.querySelector('#slot0 .sample-cover').hidden");
+                await view.ExecuteScriptAsync("el('revert').click()");
+                await WaitFor("!el('app').classList.contains('dirty') && el('ShowCover').disabled && el('LetterSpacing').value==='0'");
+                Check(!session.Dirty && !session.Draft.EffectiveCover && session.Draft.ShowCover,
+                    "revert restores centered layout and stored cover preference");
+                await view.ExecuteScriptAsync("el('tab-display').click()");
+                await WaitFor("el('tab-display').hasAttribute('aria-current') && el('content').scrollTop===0");
                 await view.ExecuteScriptAsync("el('tab-sync').click()");
                 await WaitFor("el('tab-sync').hasAttribute('aria-current') && Math.abs(bottomGap()-14)<2");
                 await Capture("scroll-end");
@@ -481,7 +657,7 @@ internal static class Program
                 await Capture("open-source-licenses");
                 foreach (var (kind, title, thirdParty) in new[]
                 {
-                    ("mit", "MIT 许可证", false),
+                    ("project", "GPLv3 许可证", false),
                     ("thirdParty", "第三方许可证", true),
                 })
                 {
@@ -491,11 +667,11 @@ internal static class Program
                     var shownTitle = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-title').textContent"));
                     var shownText = JsonSerializer.Deserialize<string>(await view.ExecuteScriptAsync("el('license-text').textContent"));
                     Check(shownTitle == title && shownText == OpenSourceLicenses.Read(thirdParty), $"{title} shows the complete embedded text");
+                    Check(await view.ExecuteScriptAsync("el('license-text').scrollHeight>el('license-text').clientHeight") == "true",
+                        $"{title} can scroll through the full text");
+                    await Capture(thirdParty ? "third-party-licenses" : "project-license");
                     if (thirdParty)
                     {
-                        Check(await view.ExecuteScriptAsync("el('license-text').scrollHeight>el('license-text').clientHeight") == "true",
-                            "long third-party notices are scrollable");
-                        await Capture("third-party-licenses");
                         await view.ExecuteScriptAsync("el('license-dialog').dispatchEvent(new Event('cancel',{cancelable:true}))");
                     }
                     else await view.ExecuteScriptAsync("el('license-close').click()");
@@ -1223,6 +1399,22 @@ internal static class Program
             Wait(() => IsWindowVisible(Child()) && !IsWindowVisible(fallback),
                 "normal desktop draws lyrics inside the taskbar before it is raised");
             var activeSurface = Child();
+            overlay.ApplySettings(new AppSettings { Alignment = TextAlignment.Right, HorizontalOffset = -19,
+                VerticalOffset = 2, LineSpacing = 1, LetterSpacing = 1.5f, SecondaryFontFamily = "Arial" });
+            overlay.SetCover(new Bitmap(96, 96));
+            overlay.SetContent("Another lyric with artwork", "Second line", animate: true);
+            for (int i = 0; i < 8; i++)
+            {
+                var foreground = i % 2 == 0 ? bar : IntPtr.Zero;
+                overlay.OnDesktopReordered(foreground);
+                overlay.EnsureAboveTaskbar(foreground);
+                Application.DoEvents();
+                Check(Child() == activeSurface && IsWindowVisible(activeSurface) && !IsWindowVisible(fallback) &&
+                    GetWindowRect(activeSurface, out var rect) && rect.Rectangle == gap,
+                    "layout, cover and activation changes preserve the same taskbar child");
+            }
+            overlay.SetCover(null);
+            overlay.SetContent("等待网易云音乐启动", "", animate: false);
             SetWindowPos(bar, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             overlay.OnDesktopReordered(bar);
@@ -1236,6 +1428,32 @@ internal static class Program
             Wait(() => Child() == IntPtr.Zero && IsWindowVisible(fallback), "unavailable taskbar surface restores the fallback");
         }
         finally { DestroyWindow(bar); }
+    }
+
+    private static void CheckNativeLicenses()
+    {
+        using var form = new SettingsForm(new AppSettings());
+        form.Show();
+        var buttons = form.Controls.OfType<Button>().Where(b => b.Text == "查看").OrderBy(b => b.Top).ToArray();
+        Check(buttons.Length == 2, "native settings expose both license dialogs");
+        foreach (var (index, title) in new[] { (0, "GPLv3 许可证"), (1, "第三方许可证") })
+        {
+            string? caption = null, body = null;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Modal && f.Owner == form);
+                if (dialog == null) return;
+                timer.Stop();
+                caption = dialog.Text;
+                body = dialog.Controls.OfType<RichTextBox>().FirstOrDefault(t => t.ReadOnly)?.Text;
+                dialog.Close();
+            };
+            timer.Start();
+            buttons[index].PerformClick();
+            Check(caption == title && body?.ReplaceLineEndings() == OpenSourceLicenses.Read(index == 1).ReplaceLineEndings(),
+                $"native {title} shows complete read-only text");
+        }
     }
 
     private static void CheckNative()
@@ -1270,6 +1488,7 @@ internal static class Program
             try
             {
                 Check(SetThreadDesktop(desk), "isolated desktop thread");
+                CheckNativeLicenses();
                 using (var settings = new Form { ShowInTaskbar = false })
                 {
                     TrayApp.PresentSettings(settings);

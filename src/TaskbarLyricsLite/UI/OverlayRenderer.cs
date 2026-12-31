@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
 
 namespace TaskbarLyricsLite.UI;
 
@@ -14,6 +15,24 @@ public sealed class OverlayStyle : IDisposable
     public double SecondaryOpacity { get; init; }
     public TextAlignment Alignment { get; init; }
     public float Scale { get; init; }
+    internal bool ShowCover { get; init; }
+    internal float OffsetX { get; init; }
+    internal float OffsetY { get; init; }
+    internal float LineSpacing { get; init; }
+    internal float LetterSpacing { get; init; }
+    // 正在切换的两对歌词。长句滚动时不再逐帧拆分、测量每个字。
+    private readonly OverlayRenderer.TextRun?[] _runs = new OverlayRenderer.TextRun?[4];
+    private int _nextRun;
+
+    internal OverlayRenderer.TextRun Measure(Graphics g, string text, Font font)
+    {
+        foreach (var run in _runs)
+            if (run != null && run.Font == font && run.Text == text) return run;
+        var next = new OverlayRenderer.TextRun(g, text, font, LetterSpacing);
+        _runs[_nextRun] = next;
+        _nextRun = (_nextRun + 1) % _runs.Length;
+        return next;
+    }
     public float PadDip { get; init; } = 14f;
     public float SlideDip { get; init; } = 9f;
 
@@ -24,7 +43,7 @@ public sealed class OverlayStyle : IDisposable
         const float pointToDip = 96f / 72f;
         var primaryFont = CreateFont(settings.FontFamily, settings.PrimarySize * pointToDip * scale,
             ComposeFontStyle(settings.PrimaryBold, settings.PrimaryItalic, settings.PrimaryUnderline));
-        var secondaryFont = CreateFont(settings.FontFamily, settings.SecondarySize * pointToDip * scale,
+        var secondaryFont = CreateFont(settings.SecondaryFontFamily, settings.SecondarySize * pointToDip * scale,
             ComposeFontStyle(settings.SecondaryBold, settings.SecondaryItalic, settings.SecondaryUnderline));
 
         return new OverlayStyle
@@ -35,6 +54,11 @@ public sealed class OverlayStyle : IDisposable
             SecondaryColor = ColorUtil.Parse(settings.SecondaryColor, Color.White),
             SecondaryOpacity = settings.SecondaryOpacity / 100.0,
             Alignment = settings.EffectiveAlignment,
+            ShowCover = settings.EffectiveCover,
+            OffsetX = settings.HorizontalOffset * scale,
+            OffsetY = settings.VerticalOffset * scale,
+            LineSpacing = settings.LineSpacing * scale,
+            LetterSpacing = settings.LetterSpacing * scale,
             Scale = scale,
         };
     }
@@ -83,6 +107,7 @@ public struct OverlayFrame
     public float CurOffsetX;
     /// <summary>当前内容已经显示的秒数，用于长句滚动。</summary>
     public double CurAgeSec;
+    public Bitmap? Cover;
 }
 
 /// <summary>
@@ -101,90 +126,159 @@ public static class OverlayRenderer
         return format;
     }
 
+    internal sealed class TextRun
+    {
+        internal readonly Font Font;
+        internal readonly string Text;
+        internal readonly float Width;
+        private readonly (string Text, float X, float Width)[]? _elements;
+
+        internal TextRun(Graphics g, string text, Font font, float spacing)
+        {
+            Font = font;
+            Text = text;
+            if (text.Length == 0) return;
+            if (spacing == 0)
+            {
+                Width = MeasureWidth(g, text, font);
+                return;
+            }
+
+            // 按字素簇排版，保留代理对、组合附标和含连接符的表情。
+            var boundaries = StringInfo.ParseCombiningCharacters(text);
+            _elements = new (string, float, float)[boundaries.Length];
+            for (var i = 0; i < boundaries.Length; i++)
+            {
+                var end = i + 1 < boundaries.Length ? boundaries[i + 1] : text.Length;
+                var element = text[boundaries[i]..end];
+                var w = MeasureWidth(g, element, font);
+                _elements[i] = (element, Width, w);
+                Width += i + 1 < boundaries.Length ? Math.Max(0, w + spacing) : w;
+            }
+        }
+
+        internal void Draw(Graphics g, Brush brush, float x, float y, float available)
+        {
+            if (_elements == null)
+            {
+                g.DrawString(Text, Font, brush, x, y, Typographic);
+                return;
+            }
+            foreach (var element in _elements)
+            {
+                var start = x + element.X;
+                if (start > available + Font.Size) break;
+                if (start + element.Width >= -Font.Size)
+                    g.DrawString(element.Text, Font, brush, start, y, Typographic);
+            }
+        }
+    }
+
+    internal readonly record struct Layout(RectangleF Cover, RectangleF Text, float Fit, float SecondTop,
+        TextRun Primary, TextRun Secondary)
+    {
+        public bool Overflow => Math.Max(Primary.Width, Secondary.Width) * Fit > Text.Width + 0.01f;
+    }
+
+    internal static Layout Measure(Graphics g, float width, float height, OverlayStyle style,
+        string primary, string secondary, bool hasCover)
+    {
+        var main = style.Measure(g, primary ?? "", style.PrimaryFont);
+        var sub = style.Measure(g, secondary ?? "", style.SecondaryFont);
+        var mainHeight = main.Font.GetHeight(96f);
+        var secondTop = mainHeight + style.LineSpacing;
+        var naturalHeight = sub.Text.Length == 0 ? mainHeight : secondTop + sub.Font.GetHeight(96f);
+        // 字号过大时等比收进任务栏，单行不留第二行的行距。
+        var fit = Math.Min(1f, height / naturalHeight);
+        var textHeight = naturalHeight * fit;
+        var pad = Math.Min(style.PadDip * style.Scale, width / 8f);
+        var available = width - 2 * pad;
+        var side = Math.Min(36 * style.Scale, height - 8 * style.Scale);
+        var gap = 8 * style.Scale;
+        if (!style.ShowCover || !hasCover || side < 14 * style.Scale || available - side - gap < 64 * style.Scale)
+            side = gap = 0;
+        var textWidth = Math.Min(available - side - gap, Math.Max(main.Width, sub.Width) * fit);
+        var groupWidth = textWidth + side + gap;
+        var groupHeight = Math.Max(textHeight, side);
+        var anchor = style.Alignment switch
+        {
+            TextAlignment.Left => pad,
+            TextAlignment.Right => width - pad - groupWidth,
+            _ => (width - groupWidth) / 2f,
+        };
+        var left = Math.Clamp(anchor + style.OffsetX, 0, Math.Max(0, width - groupWidth));
+        var top = Math.Clamp((height - groupHeight) / 2f + style.OffsetY, 0, Math.Max(0, height - groupHeight));
+        var right = style.Alignment == TextAlignment.Right;
+        // 封面固定在对齐侧的外缘，切行、长句滚动都不会带着封面左右跳。
+        var cover = side > 0 ? new RectangleF(right ? left + textWidth + gap : left,
+            top + (groupHeight - side) / 2f, side, side) : RectangleF.Empty;
+        var textTop = Math.Clamp(top + (groupHeight - textHeight) / 2f - 1.5f * style.Scale, 0, Math.Max(0, height - textHeight));
+        var text = new RectangleF(right ? left : left + side + gap, textTop, textWidth, textHeight);
+        return new Layout(cover, text, fit, secondTop, main, sub);
+    }
+
     public static void Draw(Graphics g, float width, float height, OverlayStyle style, in OverlayFrame frame, bool preview = false)
     {
+        if (width <= 0 || height <= 0) return;
         var saved = g.Save();
-        g.PageUnit = GraphicsUnit.Pixel;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.TextRenderingHint = preview ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.AntiAlias;
-
-        var pad = style.PadDip * style.Scale;
-        var avail = Math.Max(10f, width - pad * 2);
-
-        if (frame.PrevOpacity > 0.004f)
-            DrawPair(g, height, pad, avail, style, frame.PrevPrimary, frame.PrevSecondary, frame.PrevOpacity, frame.PrevOffsetX, 0);
-
-        if (frame.CurOpacity > 0.004f)
-            DrawPair(g, height, pad, avail, style, frame.CurPrimary, frame.CurSecondary, frame.CurOpacity, frame.CurOffsetX, frame.CurAgeSec);
-
-        g.Restore(saved);
-    }
-
-    private static void DrawPair(
-        Graphics g, float height, float pad, float avail, OverlayStyle style,
-        string primary, string secondary, float opacity, float offsetX, double ageSec)
-    {
-        var primaryHeight = style.PrimaryFont.GetHeight(g);
-        var hasSecondary = !string.IsNullOrEmpty(secondary);
-        var secondaryHeight = hasSecondary ? style.SecondaryFont.GetHeight(g) : 0f;
-
-        var total = primaryHeight + secondaryHeight;
-        var top = (height - total) / 2f - 1.5f * style.Scale;
-
-        DrawLine(g, primary, style.PrimaryFont, style.PrimaryColor, 255, pad, avail, top, primaryHeight, opacity, offsetX, ageSec, style);
-        if (hasSecondary)
+        try
         {
-            DrawLine(g, secondary, style.SecondaryFont, style.SecondaryColor,
-                (int)Math.Round(255 * style.SecondaryOpacity), pad, avail, top + primaryHeight, secondaryHeight,
-                opacity, offsetX, ageSec, style);
-        }
-    }
-
-    private static void DrawLine(
-        Graphics g, string text, Font font, Color color, int baseAlpha,
-        float pad, float avail, float top, float lineHeight,
-        float opacity, float offsetX, double ageSec, OverlayStyle style)
-    {
-        if (string.IsNullOrEmpty(text)) return;
-
-        var textWidth = MeasureWidth(g, text, font);
-        float x;
-        if (textWidth <= avail)
-        {
-            x = style.Alignment switch
+            g.PageUnit = GraphicsUnit.Pixel;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = preview ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.AntiAlias;
+            g.SetClip(new RectangleF(0, 0, width, height), CombineMode.Intersect);
+            var current = Measure(g, width, height, style, frame.CurPrimary, frame.CurSecondary, frame.Cover != null);
+            if (!current.Cover.IsEmpty)
             {
-                TextAlignment.Left => pad,
-                TextAlignment.Right => pad + (avail - textWidth),
-                _ => pad + (avail - textWidth) / 2f,
-            };
+                var clip = g.Save();
+                using var path = ToggleSwitch.Rounded(current.Cover, 4 * style.Scale);
+                g.SetClip(path, CombineMode.Intersect);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(frame.Cover!, current.Cover);
+                g.Restore(clip);
+                // 大偏移触发边界限位时，上一句与当前句的起点可能不同。
+                g.ExcludeClip(Rectangle.Ceiling(current.Cover));
+            }
+
+            if (frame.PrevOpacity > 0.004f)
+            {
+                var previous = Measure(g, width, height, style, frame.PrevPrimary, frame.PrevSecondary, frame.Cover != null);
+                DrawPair(g, previous, style, frame.PrevOpacity, frame.PrevOffsetX, 0);
+            }
+            if (frame.CurOpacity > 0.004f)
+                DrawPair(g, current, style, frame.CurOpacity, frame.CurOffsetX, frame.CurAgeSec);
         }
-        else
+        finally { g.Restore(saved); }
+    }
+
+    private static void DrawPair(Graphics g, Layout layout, OverlayStyle style, float opacity, float slide, double age)
+    {
+        if (layout.Text.Width <= 0) return;
+        var saved = g.Save();
+        g.TranslateTransform(layout.Text.Left, layout.Text.Top);
+        g.ScaleTransform(layout.Fit, layout.Fit);
+        var available = layout.Text.Width / layout.Fit;
+        var extra = layout.Overflow ? 0 : 4 * style.Scale / layout.Fit;
+        g.SetClip(new RectangleF(-extra, -1, available + extra * 2, layout.Text.Height / layout.Fit + 2), CombineMode.Intersect);
+        DrawLine(layout.Primary, 0, style.PrimaryColor, 1);
+        DrawLine(layout.Secondary, layout.SecondTop, style.SecondaryColor, style.SecondaryOpacity);
+        g.Restore(saved);
+
+        void DrawLine(TextRun run, float top, Color color, double strength)
         {
-            x = pad - MarqueeShift(textWidth, avail, ageSec, style);
+            var alpha = (int)Math.Clamp(255 * opacity * strength, 0, 255);
+            if (run.Text.Length == 0 || alpha <= 0) return;
+            var spare = available - run.Width;
+            var x = spare < 0 ? -MarqueeShift(run.Width, available, age, style) :
+                style.Alignment switch { TextAlignment.Right => spare, TextAlignment.Center => spare / 2, _ => 0 };
+            using var brush = new SolidBrush(Color.FromArgb(alpha, color));
+            run.Draw(g, brush, x + slide / layout.Fit, top, available);
         }
-
-        var alpha = (int)Math.Clamp(baseAlpha * opacity, 0, 255);
-        if (alpha <= 0) return;
-
-        using var brush = new SolidBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
-        g.SetClip(new RectangleF(pad, top, avail, lineHeight), CombineMode.Replace);
-        g.DrawString(text, font, brush, x + offsetX, top, Typographic);
-        g.SetClip(new RectangleF(0, 0, 1e6f, 1e6f), CombineMode.Replace);
     }
 
     public static float MeasureWidth(Graphics g, string text, Font font)
         => g.MeasureString(text, font, int.MaxValue, Typographic).Width;
-
-    /// <summary>当前内容是否有任意一行超出可用宽度（需要持续刷新做滚动）。</summary>
-    public static bool HasOverflow(Graphics g, OverlayStyle style, float width, string primary, string secondary)
-    {
-        var pad = style.PadDip * style.Scale;
-        var avail = Math.Max(10f, width - pad * 2);
-        if (!string.IsNullOrEmpty(primary) && MeasureWidth(g, primary, style.PrimaryFont) > avail) return true;
-        if (!string.IsNullOrEmpty(secondary) && MeasureWidth(g, secondary, style.SecondaryFont) > avail) return true;
-        return false;
-    }
 
     private static float MarqueeShift(float textWidth, float avail, double ageSec, OverlayStyle style)
     {

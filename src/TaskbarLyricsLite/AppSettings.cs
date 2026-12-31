@@ -29,10 +29,23 @@ public sealed class AppSettings
     public bool ShowTitleCard { get; set; } = true;
     public bool Animate { get; set; } = true;
     public bool AutoAvoid { get; set; } = true;
+    public bool ShowCover { get; set; } = true;
+    // 逻辑像素，独立于播放时间偏移。关闭避让时按整个任务栏对齐。
+    public int HorizontalOffset { get; set; }
+    public int VerticalOffset { get; set; }
+    public TextAlignment ManualAlignment { get; set; } = TextAlignment.Center;
     public SecondaryMode Secondary { get; set; } = SecondaryMode.TranslationThenNext;
 
-    // 字体与颜色
+    // 沿用旧的 FontFamily 键作为主歌词字体，旧配置首次载入时将它复制给副歌词。
     public string FontFamily { get; set; } = "Microsoft YaHei UI";
+    private string? _secondaryFontFamily;
+    public string SecondaryFontFamily
+    {
+        get => _secondaryFontFamily ?? FontFamily;
+        set => _secondaryFontFamily = value;
+    }
+    public float LineSpacing { get; set; }
+    public float LetterSpacing { get; set; }
     public float PrimarySize { get; set; } = 10.5f;
     public float SecondarySize { get; set; } = 9f;
     public bool PrimaryBold { get; set; } = true;
@@ -46,7 +59,9 @@ public sealed class AppSettings
     public int SecondaryOpacity { get; set; } = 72;
     public TextAlignment Alignment { get; set; } = TextAlignment.Center;
     [JsonIgnore]
-    public TextAlignment EffectiveAlignment => AutoAvoid ? Alignment : TextAlignment.Center;
+    public TextAlignment EffectiveAlignment => AutoAvoid ? Alignment : ManualAlignment;
+    [JsonIgnore]
+    public bool EffectiveCover => ShowCover && EffectiveAlignment != TextAlignment.Center;
 
     // 同步与行为
     public int LyricOffsetMs { get; set; }
@@ -59,7 +74,13 @@ public sealed class AppSettings
 
     public void Normalize()
     {
-        if (string.IsNullOrWhiteSpace(FontFamily)) FontFamily = "Microsoft YaHei UI";
+        if (string.IsNullOrWhiteSpace(FontFamily) || FontFamily.Length > 128) FontFamily = "Microsoft YaHei UI";
+        if (string.IsNullOrWhiteSpace(_secondaryFontFamily) || _secondaryFontFamily.Length > 128)
+            SecondaryFontFamily = FontFamily;
+        HorizontalOffset = Math.Clamp(HorizontalOffset, -600, 600);
+        VerticalOffset = Math.Clamp(VerticalOffset, -24, 24);
+        LineSpacing = float.IsFinite(LineSpacing) ? Math.Clamp(LineSpacing, -6f, 12f) : 0f;
+        LetterSpacing = float.IsFinite(LetterSpacing) ? Math.Clamp(LetterSpacing, -1f, 6f) : 0f;
         PrimarySize = float.IsFinite(PrimarySize) ? Math.Clamp(PrimarySize, 6f, 30f) : 10.5f;
         SecondarySize = float.IsFinite(SecondarySize) ? Math.Clamp(SecondarySize, 6f, 26f) : 9f;
         SecondaryOpacity = Math.Clamp(SecondaryOpacity, 10, 100);
@@ -67,6 +88,7 @@ public sealed class AppSettings
         if (!Enum.IsDefined(Secondary)) Secondary = SecondaryMode.TranslationThenNext;
         if (!Enum.IsDefined(SettingsMotion)) SettingsMotion = MotionMode.System;
         if (!Enum.IsDefined(Alignment)) Alignment = TextAlignment.Center;
+        if (!Enum.IsDefined(ManualAlignment)) ManualAlignment = TextAlignment.Center;
         PrimaryColor = ColorUtil.NormalizeHex(PrimaryColor, "#FFFFFF");
         SecondaryColor = ColorUtil.NormalizeHex(SecondaryColor, "#FFFFFF");
     }

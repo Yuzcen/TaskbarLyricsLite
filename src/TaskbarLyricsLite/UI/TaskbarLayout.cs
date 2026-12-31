@@ -136,8 +136,8 @@ public static class TaskbarLayout
         var minimum = (int)Math.Ceiling(140 * scale);
         if (!autoAvoid)
         {
-            var fixedCenter = TaskbarGap.Resolve(bar, null, minimum, null, scale, true, null, null, true, false);
-            return GeometryStable() ? Result(fixedCenter.Source, fixedCenter.Gap) : Result("等待屏幕尺寸");
+            var fullBar = TaskbarGap.Resolve(bar, null, minimum, null, scale, true, null, null, preferCenter, false);
+            return GeometryStable() ? Result(fullBar.Source, fullBar.Gap) : Result("等待屏幕尺寸");
         }
 
         var previousGap = previous?.TaskbarHwnd == hwnd && previous.TaskbarRect == bar && previous.MonitorRect == monitorRect &&

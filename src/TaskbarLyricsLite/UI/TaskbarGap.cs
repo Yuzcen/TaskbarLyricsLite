@@ -11,9 +11,8 @@ internal static class TaskbarGap
         Rectangle? previous, double scale, bool modern, Rectangle? rebar, Rectangle? tray,
         bool preferCenter = false, bool autoAvoid = true)
     {
-        // The fixed-center mode intentionally ignores occupied regions, but still uses the measured
-        // physical taskbar rectangle, not a hard-coded screen size.
-        if (!autoAvoid) return new(bar.Width > 0 && bar.Height > 0 ? bar : null, "固定居中");
+        // 关闭避让后仍以可见任务栏为边界，对齐与微调由绘制层完成。
+        if (!autoAvoid) return new(bar.Width > 0 && bar.Height > 0 ? bar : null, "整条任务栏");
         // null = no trustworthy UIA snapshot. A measured layout with NO room is a final answer.
         if (controls != null) return new(Choose(bar, controls, minimum, previous, scale, preferCenter), "UIA");
         if (!modern && rebar.HasValue && tray.HasValue)

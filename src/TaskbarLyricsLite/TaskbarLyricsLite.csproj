@@ -23,7 +23,8 @@
     <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
     <Description>基于 SMTC 的轻量任务栏歌词工具，Taskbar-Lyrics 的衍生项目</Description>
     <Company>Taskbar-Lyrics-Lite contributors</Company>
-    <Copyright>Copyright (c) 2026 Taskbar-Lyrics-Lite contributors</Copyright>
+    <Copyright>Copyright (c) 2026-2027 Taskbar-Lyrics-Lite contributors</Copyright>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
@@ -38,6 +39,7 @@
     <EmbeddedResource Include="Assets\app.ico" LogicalName="TaskbarLyricsLite.app.ico" />
     <EmbeddedResource Include="UI\SettingsPage.html" LogicalName="TaskbarLyricsLite.SettingsPage.html" />
     <EmbeddedResource Include="..\..\LICENSE" LogicalName="TaskbarLyricsLite.LICENSE" />
+    <EmbeddedResource Include="..\..\licenses\TaskbarLyricsLite-MIT.txt" LogicalName="TaskbarLyricsLite.LICENSE-MIT" />
     <EmbeddedResource Include="..\..\THIRD-PARTY-NOTICES.txt" LogicalName="TaskbarLyricsLite.THIRD-PARTY-NOTICES.txt" />
     <InternalsVisibleTo Include="SettingsSessionChecks" />
     <InternalsVisibleTo Include="TaskbarWindowsChecks" />
